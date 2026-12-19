@@ -14,12 +14,11 @@ import {
   SETTING_DEFAULTS,
   AGENT_NAME_MAX,
   AGENT_AVATARS,
-  EDIT_MODES,
-  effectiveEditMode,
   SETTING_KEYS,
   SettingsError,
 } from '../src/core/settings';
 import { ContextLimitError, overContextLimit, thresholdsWithin } from '../src/core/policy/limit';
+import { EDIT_MODES, effectiveEditMode } from '../src/core/policy/edit';
 
 describe('설정 목록', () => {
   it('package.json의 VS Code 설정과 키·기본값이 같다', () => {

@@ -4,7 +4,7 @@ import type { Tool, ToolOutput } from '../core/agent';
 import { diffLines } from '../core/diff';
 import type { PathGuard, ResolvedPath } from '../core/pathGuard';
 import { applyReplacement, numberLines, planReplace } from '../core/textEdit';
-import type { EditMode } from '../core/settings';
+import { afterCheckout, checkoutOutcome, checkoutWatch, decideCreate, decideEdit, saveAfterApply, stacksAsSuggestion, type EditMode } from '../core/policy/edit';
 import { abortError } from '../core/types';
 import { isWritable, proposalName, type ChangeSet } from './changeSet';
 import type { CheckoutPrompter } from './checkout';
@@ -114,25 +114,20 @@ async function requestCheckout(ctx: ToolContext, files: ResolvedPath[], signal: 
   let retry = false;
   while (remaining.length) {
     const left = remaining;
-    // 자동 모드는 체크아웃이 끝난 것을 알아채고 버튼 없이 이어 간다.
-    // 기다리는 동안 작업 모드를 바꾸면 그것도 따른다: 자동으로 바꾸면 알아채기 시작, '제안만'으로 바꾸면 더 기다리지 않음.
-    const watching = modeOf(ctx) === 'auto';
+    // 기다리는 동안 무엇을 알아채고 언제 끝낼지는 작업 모드 규칙(checkoutWatch)이 정한다.
+    const startMode = modeOf(ctx);
     const answer = await ctx.checkout.ask(
       remaining.map((f) => f.rel),
       retry,
       signal,
       {
-        watching,
-        check: () => {
-          const mode = modeOf(ctx);
-          if (mode === 'suggest') return 'suggest';
-          return (watching || mode === 'auto') && left.every((f) => isWritable(f.abs)) ? 'detected' : undefined;
-        },
+        watching: startMode === 'auto',
+        check: () => checkoutWatch(startMode, modeOf(ctx), left.every((f) => isWritable(f.abs))),
       },
     );
-    // '제안만'으로 바꿔서 끝났으면 "이 대화는 제안으로만 받기"로 남기지 않는다(다시 바꾸면 그때 체크아웃을 요청한다).
-    if (modeOf(ctx) === 'suggest') return;
-    if (answer !== 'continue' && answer !== 'detected') {
+    const outcome = checkoutOutcome(answer, modeOf(ctx));
+    if (outcome === 'stop') return;
+    if (outcome === 'suggestOnly') {
       for (const f of remaining) ctx.suggestOnly.add(f.rel);
       return;
     }
@@ -364,11 +359,14 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
         }
       }
       const mode = modeOf(ctx);
+      // 체크아웃이 필요한 파일만 모아 한 번에 묻는다('제안만' 모드는 파일을 건드리지 않으니 묻지 않는다).
       const needCheckout = resolved.filter(
-        (r) => r.exists && !isWritable(r.abs) && ctx.changes.pendingContent(r.rel) === undefined && !ctx.suggestOnly.has(r.rel),
+        (r) =>
+          r.exists &&
+          ctx.changes.pendingContent(r.rel) === undefined &&
+          decideEdit({ mode, writable: isWritable(r.abs), suggestOnly: ctx.suggestOnly.has(r.rel) }) === 'checkout',
       );
-      // '제안만' 모드는 파일을 건드리지 않으니 체크아웃도 요청하지 않는다.
-      if (needCheckout.length && mode !== 'suggest') await requestCheckout(ctx, needCheckout, signal);
+      if (needCheckout.length) await requestCheckout(ctx, needCheckout, signal);
       // 체크아웃을 기다리는 동안 작업 모드를 바꿨을 수 있으니 안내는 지금 모드로 쓴다.
       const shown = modeOf(ctx);
       if (shown === 'suggest') lines.push("작업 모드가 '제안만'입니다. 고치는 내용은 모두 변경 세트에 제안으로 쌓이고, 개발자가 보고 적용합니다.");
@@ -378,9 +376,13 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
         if (op && op.kind !== 'edit') lines.push(`${r.rel}: ${proposalName(op)}이 있음 (적용하거나 버리기 전에는 고칠 수 없습니다)`);
         else if (ctx.changes.pendingContent(r.rel) !== undefined) lines.push(`${r.rel}: 적용하지 않은 제안이 있음 (고치면 제안에 이어서 쌓입니다)`);
         else if (!r.exists) lines.push(canCreate ? `${r.rel}: 새 파일 (write_file로 만듭니다)` : `${r.rel}: 없는 파일`);
-        else if (shown === 'suggest') lines.push(`${r.rel}: ${isWritable(r.abs) ? '쓰기 가능' : '읽기 전용'} (고치면 변경 세트에 제안으로 쌓입니다)`);
-        else if (isWritable(r.abs)) lines.push(`${r.rel}: 쓰기 가능 (${shown === 'auto' ? '바로 고치고 저장합니다' : '바로 고칠 수 있습니다'})`);
-        else lines.push(`${r.rel}: 읽기 전용 (고치면 변경 세트에 제안으로 쌓입니다)`);
+        else {
+          const writable = isWritable(r.abs);
+          const step = afterCheckout(shown, writable);
+          if (step === 'suggest') lines.push(`${r.rel}: ${writable ? '쓰기 가능' : '읽기 전용'} (고치면 변경 세트에 제안으로 쌓입니다)`);
+          else if (step === 'apply') lines.push(`${r.rel}: 쓰기 가능 (${saveAfterApply(shown) ? '바로 고치고 저장합니다' : '바로 고칠 수 있습니다'})`);
+          else lines.push(`${r.rel}: 읽기 전용 (고치면 변경 세트에 제안으로 쌓입니다)`);
+        }
       }
       return lines.join('\n');
     },
@@ -413,35 +415,33 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
         const next = applyReplacement(pending, planReplace(pending, oldStr, newStr));
         const c = ctx.changes.get(r.rel)!;
         ctx.changes.recordPending(r.rel, uri, c.original, next, { suggested: mode === 'suggest' });
-        const text = c.suggested || mode === 'suggest' ? suggestedResult(r.rel, c.isNew) : pendingResult(r.rel);
+        const text = stacksAsSuggestion(c.suggested, mode) ? suggestedResult(r.rel, c.isNew) : pendingResult(r.rel);
         return withDiff(text, r.rel, pending, next, { pending: true, ...(c.isNew ? { isNew: true } : {}) });
       }
 
       if (!r.exists) throw new Error(canCreate ? `파일이 없습니다: ${r.rel}. 새 파일은 write_file로 만드세요.` : `파일이 없습니다: ${r.rel}`);
       assertTextFile(r);
 
-      if (mode === 'suggest') {
+      // 무엇을 할지는 작업 모드 규칙(decideEdit)이 정한다. 여기는 그대로 실행만 한다.
+      /** 파일은 그대로 두고 변경 세트에 제안으로 쌓는다(suggested: '제안만' 모드의 제안, 아니면 체크아웃 대기 제안). */
+      const propose = async (suggested: boolean): Promise<ToolOutput> => {
         const before = await documentText(r.abs);
         const next = applyReplacement(before, planReplace(before, oldStr, newStr));
-        ctx.changes.recordPending(r.rel, uri, before, next, { suggested: true });
-        return withDiff(suggestedResult(r.rel), r.rel, before, next, { pending: true });
-      }
-
-      if (!isWritable(r.abs)) {
+        ctx.changes.recordPending(r.rel, uri, before, next, suggested ? { suggested: true } : {});
+        return withDiff(suggested ? suggestedResult(r.rel) : pendingResult(r.rel), r.rel, before, next, { pending: true });
+      };
+      const step = decideEdit({ mode, writable: isWritable(r.abs), suggestOnly: ctx.suggestOnly.has(r.rel) });
+      if (step === 'suggest') return propose(true);
+      if (step === 'checkout' || step === 'pending') {
         // 체크아웃을 요청하기 전에 바꿀 위치가 맞는지 먼저 확인한다.
         planReplace(await documentText(r.abs), oldStr, newStr);
-        if (!ctx.suggestOnly.has(r.rel)) await requestCheckout(ctx, [r], signal);
-        // 기다리는 동안 작업 모드를 '제안만'으로 바꿨으면 체크아웃했어도 제안으로 남긴다.
-        const suggested = modeOf(ctx) === 'suggest';
-        if (!isWritable(r.abs) || suggested) {
-          const before = await documentText(r.abs);
-          const next = applyReplacement(before, planReplace(before, oldStr, newStr));
-          ctx.changes.recordPending(r.rel, uri, before, next, suggested ? { suggested: true } : {});
-          return withDiff(suggested ? suggestedResult(r.rel) : pendingResult(r.rel), r.rel, before, next, { pending: true });
-        }
+        if (step === 'checkout') await requestCheckout(ctx, [r], signal);
+        // 기다리는 동안 작업 모드를 바꿨을 수 있으니 지금 모드로 다시 정한다('제안만'이면 체크아웃했어도 제안으로).
+        const next = afterCheckout(modeOf(ctx), isWritable(r.abs));
+        if (next !== 'apply') return propose(next === 'suggest');
       }
       // 체크아웃을 기다렸으면 그사이 작업 모드를 바꿨을 수 있으니, 저장할지는 지금 모드로 정한다.
-      const saveMode = modeOf(ctx);
+      const save = saveAfterApply(modeOf(ctx));
 
       // 체크아웃하면서 내용이 바뀌었을 수 있으니 지금 내용으로 다시 계산한다.
       const doc = await vscode.workspace.openTextDocument(uri);
@@ -455,7 +455,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
         throw new Error('편집기가 변경을 거부했습니다. 파일이 편집기에서 읽기 전용으로 열려 있으면 닫았다가 다시 시도하세요.');
       }
       ctx.changes.recordApplied(r.rel, uri, before, false, dirtyBefore);
-      if (saveMode !== 'auto') {
+      if (!save) {
         return withDiff(`편집했습니다: ${r.rel} (저장 전 상태입니다. 저장은 개발자가 합니다)`, r.rel, before, applyReplacement(before, rep));
       }
       // 저장 전후를 비교한다(모델이 보낸 글로 계산한 내용과 비교하면, 편집기가 줄바꿈을 파일에 맞춘 것(CRLF)까지 바뀐 것으로 보게 된다).
@@ -492,7 +492,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
 
       const uri = vscode.Uri.file(r.abs);
       const mode = modeOf(ctx);
-      if (mode === 'suggest') {
+      if (decideCreate(mode) === 'suggest') {
         ctx.changes.recordPending(r.rel, uri, '', content, { suggested: true, isNew: true });
         return withDiff(suggestedResult(r.rel, true), r.rel, '', content, { pending: true, isNew: true });
       }
@@ -502,8 +502,9 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       if (!(await vscode.workspace.applyEdit(edit))) throw new Error(`파일을 만들지 못했습니다: ${r.rel}`);
       ctx.changes.recordApplied(r.rel, uri, '', true);
       // 저장 전후를 비교한다(편집기가 줄바꿈을 맞춘 것은 바뀐 것으로 보지 않는다).
-      const created = mode === 'auto' ? (await vscode.workspace.openTextDocument(uri)).getText() : content;
-      const after = mode === 'auto' ? await autoSave(ctx, r.rel, uri, true) : undefined;
+      const save = saveAfterApply(mode);
+      const created = save ? (await vscode.workspace.openTextDocument(uri)).getText() : content;
+      const after = save ? await autoSave(ctx, r.rel, uri, true) : undefined;
       const shown = after?.saved ? (await vscode.workspace.openTextDocument(uri)).getText() : content;
       const text = after?.saved
         ? `새 파일을 만들고 저장했습니다: ${r.rel} (형상관리 등록은 개발자가 직접 합니다)${shown !== created ? REFORMATTED : ''}`

@@ -16,7 +16,8 @@ import { rebuildRequest, RunLog, toListEvent, type RunEvent } from '../core/runl
 import { fetchSkillBody, fetchSkillIndex, loadSkillTool, type SkillIndex } from '../core/skills';
 import { PathError, PathGuard } from '../core/pathGuard';
 import { isSessionId, SessionStore, titleFrom, Transcript, type KeepPolicy } from '../core/sessions';
-import { effectiveEditMode, isEditMode, resolveContextWindow, type EditMode, type EditPolicy } from '../core/settings';
+import { resolveContextWindow } from '../core/settings';
+import { effectiveEditMode, isEditMode, saveAfterApply, type EditMode, type EditPolicy } from '../core/policy/edit';
 import { ContextLimitError, type ContextLimit } from '../core/policy/limit';
 import { UsageMeter } from '../core/usageMeter';
 import type { ChatMessage, ToolCall } from '../core/types';
@@ -327,7 +328,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.post({ type: 'notice', text: '그 질문을 찾지 못해 되돌리지 않았습니다.' });
       return;
     }
-    const files = await this.changes.rewind(convo.id, turn, { save: this.editMode() === 'auto' });
+    const files = await this.changes.rewind(convo.id, turn, { save: saveAfterApply(this.editMode()) });
     if (this.session) this.session.agent.rewindTo(turn);
     else if (convo.restored) convo.restored = { ...convo.restored, history: cutAtTurn(convo.restored.history, turn) };
     // 줄어든 크기는 다음 요청에서 서버가 알려 준다. 그때까지 패널에는 보이지 않는다.
@@ -1059,11 +1060,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         if (target) await vscode.window.showTextDocument(target, { preview: false });
       })
       .on('apply', async (m) => {
-        this.post({ type: 'notice', text: await this.changes.apply(relOf(m), { save: this.editMode() === 'auto' }) });
+        this.post({ type: 'notice', text: await this.changes.apply(relOf(m), { save: saveAfterApply(this.editMode()) }) });
       })
       .on('applyAll', async () => {
         // 삭제·이름 바꾸기 제안은 하나씩 확인하고 적용하도록 모두 적용에서 뺀다.
-        const save = this.editMode() === 'auto';
+        const save = saveAfterApply(this.editMode());
         for (const c of this.changes.pendingEdits()) {
           this.post({ type: 'notice', text: await this.changes.apply(c.rel, { save }) });
         }

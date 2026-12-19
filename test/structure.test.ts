@@ -129,3 +129,53 @@ test('UsageMeter: 사용량 반영·정리·새 대화 권유·한도에 닿으�
   assert.equal(m.view(), undefined, '되돌리면 다음 응답 전까지 보이지 않음');
   await m.beforeRequest();
 });
+
+import { afterCheckout, checkoutOutcome, checkoutWatch, decideCreate, decideEdit, EDIT_MODES, saveAfterApply, stacksAsSuggestion } from '../src/core/policy/edit';
+
+test('작업 모드 결정 표: 있는 파일을 고치기 전', () => {
+  // [모드, 쓰기 가능, 제안으로만 받기] → 할 일
+  const table: Array<[(typeof EDIT_MODES)[number], boolean, boolean, string]> = [
+    ['suggest', true, false, 'suggest'],
+    ['suggest', false, false, 'suggest'],
+    ['suggest', false, true, 'suggest'],
+    ['review', true, false, 'apply'],
+    ['review', true, true, 'apply'],
+    ['review', false, false, 'checkout'],
+    ['review', false, true, 'pending'],
+    ['auto', true, false, 'apply'],
+    ['auto', false, false, 'checkout'],
+    ['auto', false, true, 'pending'],
+  ];
+  for (const [mode, writable, suggestOnly, want] of table) {
+    assert.equal(decideEdit({ mode, writable, suggestOnly }), want, `${mode}/${writable}/${suggestOnly}`);
+  }
+});
+
+test('작업 모드 결정 표: 체크아웃을 기다린 뒤·새 파일·저장', () => {
+  assert.equal(afterCheckout('suggest', true), 'suggest', "기다리는 동안 '제안만'으로 바꾸면 체크아웃했어도 제안");
+  assert.equal(afterCheckout('review', true), 'apply');
+  assert.equal(afterCheckout('review', false), 'pending');
+  assert.equal(afterCheckout('auto', false), 'pending');
+  assert.deepEqual(EDIT_MODES.map(decideCreate), ['suggest', 'create', 'create']);
+  assert.deepEqual(EDIT_MODES.map(saveAfterApply), [false, false, true]);
+  assert.equal(stacksAsSuggestion(true, 'review'), true, "'제안만'으로 쌓은 제안에 이으면 그대로 제안");
+  assert.equal(stacksAsSuggestion(undefined, 'suggest'), true);
+  assert.equal(stacksAsSuggestion(false, 'auto'), false);
+});
+
+test('작업 모드 결정 표: 체크아웃 기다리기', () => {
+  // [시작 모드, 지금 모드, 모두 쓰기 가능] → 끝낼지
+  assert.equal(checkoutWatch('auto', 'auto', true), 'detected');
+  assert.equal(checkoutWatch('auto', 'auto', false), undefined);
+  assert.equal(checkoutWatch('auto', 'review', true), 'detected', '자동으로 시작했으면 검토로 바꿔도 계속 알아챔');
+  assert.equal(checkoutWatch('review', 'review', true), undefined, '검토 모드는 버튼을 기다림');
+  assert.equal(checkoutWatch('review', 'auto', true), 'detected', '기다리는 중에 자동으로 바꾸면 알아채기 시작');
+  assert.equal(checkoutWatch('review', 'suggest', false), 'suggest');
+  assert.equal(checkoutWatch('auto', 'suggest', true), 'suggest');
+  assert.equal(checkoutOutcome('continue', 'review'), 'retry');
+  assert.equal(checkoutOutcome('detected', 'auto'), 'retry');
+  assert.equal(checkoutOutcome('timeout', 'review'), 'suggestOnly');
+  assert.equal(checkoutOutcome('suggest', 'review'), 'suggestOnly');
+  assert.equal(checkoutOutcome('suggest', 'suggest'), 'stop', "'제안만'으로 바꿔서 끝나면 제안으로만 받기로 남기지 않음");
+  assert.equal(checkoutOutcome('continue', 'suggest'), 'stop');
+});

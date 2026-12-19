@@ -7,6 +7,7 @@ import { tokenFor, v1Url } from './llm';
 import { DEFAULT_KEEP, type KeepPolicy } from './sessions';
 import { isAbortError } from './types';
 import type { ContextLimit } from './policy/limit';
+import { effectiveEditMode, isEditMode, type EditMode, type EditPolicy } from './policy/edit';
 
 /** 로컬 설정. IDE 설정 화면에 나오는 항목과 같다. */
 export interface Settings {
@@ -130,30 +131,6 @@ export const AGENT_NAME_MAX = 40;
 /** 답변 머리 그림. 화면(media/chat.js의 AVATARS)에 같은 이름의 그림이 있다. robot: 경비 로봇, glasses: 큰 안경을 낀 단발머리 */
 export const AGENT_AVATARS = ['robot', 'glasses'] as const;
 export type AgentAvatar = (typeof AGENT_AVATARS)[number];
-
-/**
- * 작업 모드. 뒤로 갈수록 개발자 확인 없이 더 많이 한다.
- * suggest: 파일을 건드리지 않고 고칠 내용을 모두 변경 세트에 제안으로 쌓는다
- * review : 편집기에 반영하고 저장은 개발자가 한다(읽기 전용 파일은 체크아웃 카드의 버튼으로 이어 감)
- * auto   : 편집기에 반영하고 바로 저장한다(읽기 전용 파일은 체크아웃된 것을 알아채면 바로 이어 감)
- * 삭제·이름 바꾸기는 어느 모드에서나 제안으로만 쌓는다.
- */
-export const EDIT_MODES = ['suggest', 'review', 'auto'] as const;
-export type EditMode = (typeof EDIT_MODES)[number];
-export const isEditMode = (v: unknown): v is EditMode => typeof v === 'string' && (EDIT_MODES as readonly string[]).includes(v);
-
-/** 정책(원격 설정)이 정한 작업 모드: forced면 그 모드로 고정, max면 그 모드까지만 */
-export interface EditPolicy {
-  forced?: EditMode;
-  max?: EditMode;
-}
-
-/** 개발자가 고른 모드에 정책을 씌운 실제 모드 */
-export function effectiveEditMode(chosen: EditMode, policy?: EditPolicy): EditMode {
-  if (policy?.forced) return policy.forced;
-  if (policy?.max && EDIT_MODES.indexOf(chosen) > EDIT_MODES.indexOf(policy.max)) return policy.max;
-  return chosen;
-}
 
 const isPositive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
