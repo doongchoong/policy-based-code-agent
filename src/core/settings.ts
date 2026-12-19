@@ -21,6 +21,10 @@ export interface Settings {
   mcpUrl: string;
   /** 대화 ID를 실어 보낼 헤더 이름(빈 값이면 보내지 않음). 예: OpenCode Go는 x-opencode-session */
   sessionHeader: string;
+  /** 답변 머리에 보이는 에이전트 이름. 비면 화면의 기본 이름. AGENT_NAME_MAX자까지 */
+  agentName: string;
+  /** 답변 머리의 그림(AGENT_AVATARS 중 하나) */
+  agentAvatar: AgentAvatar;
   blockedPaths: string[];
   /**
    * 모델에게 주지 않을 툴 이름(로컬·스킬·MCP 모두). 툴 목록에서 빠지고 그 툴의 안내도 프롬프트에 들어가지 않아
@@ -56,6 +60,8 @@ export const SETTING_DEFAULTS: Readonly<Settings> = Object.freeze({
   skillsUrl: '',
   mcpUrl: '',
   sessionHeader: '',
+  agentName: '',
+  agentAvatar: 'robot',
   blockedPaths: [
     '**/.git',
     '**/.git/**',
@@ -108,6 +114,13 @@ export class SettingsError extends Error {
   }
 }
 
+/** 에이전트 이름의 최대 글자 수. 넘으면 자른다. */
+export const AGENT_NAME_MAX = 40;
+
+/** 답변 머리 그림. 화면(media/chat.js의 AVATARS)에 같은 이름의 그림이 있다. robot: 경비 로봇, glasses: 큰 안경을 낀 단발머리 */
+export const AGENT_AVATARS = ['robot', 'glasses'] as const;
+export type AgentAvatar = (typeof AGENT_AVATARS)[number];
+
 const isPositive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
@@ -122,6 +135,8 @@ function checkValue<K extends SettingKey>(key: K, v: unknown): Settings[K] | und
     // 주소는 끝의 /를 뗀다. 주소 형식 검사는 readEndpoints에서(잘못되면 알려야 하므로).
     if (typeof v !== 'string') return undefined;
     const t = v.trim();
+    if (key === 'agentAvatar') return (AGENT_AVATARS as readonly string[]).includes(t) ? (t as Settings[K]) : undefined;
+    if (key === 'agentName') return Array.from(t.replace(/\s+/g, ' ')).slice(0, AGENT_NAME_MAX).join('') as Settings[K];
     return ((ENDPOINT_KEYS as readonly string[]).includes(key) ? t.replace(/\/+$/, '') : t) as Settings[K];
   }
   if (typeof d === 'boolean') return typeof v === 'boolean' ? (v as Settings[K]) : undefined;

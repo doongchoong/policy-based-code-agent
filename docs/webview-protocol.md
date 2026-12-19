@@ -76,7 +76,7 @@ void post(String json) {
 
 | type | 필드 | 호스트가 할 일 |
 | --- | --- | --- |
-| `ready` | | 현재 상태를 다시 보냄(`session`, `changes`, `status`, `busy`, `compression`, `context`). 지금 대화에 기록이 있으면 `sessionOpened`(`past: false`)로 다시 그리게 함(웹뷰를 새로 만든 경우) |
+| `ready` | | 현재 상태를 다시 보냄(`session`, `changes`, `status`, `busy`, `compression`, `agent`, `context`). 지금 대화에 기록이 있으면 `sessionOpened`(`past: false`)로 다시 그리게 함(웹뷰를 새로 만든 경우) |
 | `send` | `text`, `context?: boolean`, `attachments?: string[]` | 질문 처리 시작. `context`가 `false`가 아니면 지금 보고 있는 파일을 질문에 붙임(아래 "현재 파일"). `attachments`는 @로 붙인 파일 경로(아래 "파일 첨부"). **경로 검사는 호스트가 반드시 함** |
 | `fileSearch` | `query`, `id` | @ 고르기 목록. 호스트는 경로에 `query`가 들어간 파일을 찾아 `fileResults`로 보냄(빈 `query`면 열린 탭의 파일) |
 | `stop` | | 진행 중인 요청 중단 |
@@ -132,6 +132,7 @@ void post(String json) {
 | `runEvent` | `id`, `event: 기록` | 실행 기록 탭이 열린 동안 새로 쌓인 기록 하나 |
 | `runLogRequest` | `id`, `n`, `messages`, `tools`, `fresh: boolean[]` 또는 `missing` | 요청 #n에 보낸 messages·tools 그대로. `fresh[i]`는 이전 요청의 같은 자리와 다른(이번에 새로 실린) 메시지인지 |
 | `compression` | `on: boolean` | 입력창 "대화 압축" 스위치 상태. 이 메시지를 받아야 스위치가 나타남(`ready` 때와 설정이 바뀔 때 보냄) |
+| `agent` | `name: string`, `avatar: 'robot' \| 'glasses'` | 답변 머리의 이름과 그림. `name`이 빈 값이면 화면의 기본 이름("정책 기반 코드 에이전트"), 40자에서 자름. 모르는 `avatar`면 `robot`. 이미 그린 답변도 바꿈(`ready` 때와 설정이 바뀔 때 보냄) |
 | `memory` | `input`, `output`, `generated` | 대화 압축: 다음 턴부터 이 턴을 기억할 내용. 답변 아래 "기억할 내용"(접힘). `generated`면 "자동 요약" |
 | `suggestNewChat` | `tokens`, `compression` | 대화가 길어졌다는 카드와 새 대화 시작 버튼, 압축이 꺼져 있으면 "대화 압축 켜기" 버튼 |
 | `rateLimit` | `info: {remainingRequests?, limitRequests?, remainingTokens?}` | 머리줄 남은 한도 |

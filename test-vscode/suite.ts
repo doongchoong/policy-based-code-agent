@@ -379,6 +379,33 @@ export async function run(): Promise<void> {
     await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   });
 
+  await test('에이전트 이름·그림: 설정을 바꾸면 패널에 agent를 보내고, ready 때도 보낸다', async () => {
+    const settings = vscode.workspace.getConfiguration('codeAgent');
+    const settle = () => new Promise((r) => setTimeout(r, 300));
+    const agentMsg = () => posted.filter((m) => m.type === 'agent').at(-1);
+    try {
+      posted.length = 0;
+      await settings.update('agentName', '  우리 팀 에이전트 ', vscode.ConfigurationTarget.Global);
+      await settle();
+      assert.deepEqual(agentMsg(), { type: 'agent', name: '우리 팀 에이전트', avatar: 'robot' }, JSON.stringify(posted));
+
+      posted.length = 0;
+      await settings.update('agentAvatar', 'glasses', vscode.ConfigurationTarget.Global);
+      await settle();
+      assert.deepEqual(agentMsg(), { type: 'agent', name: '우리 팀 에이전트', avatar: 'glasses' });
+
+      posted.length = 0;
+      await api.provider['onMessage']({ type: 'ready' });
+      assert.deepEqual(agentMsg(), { type: 'agent', name: '우리 팀 에이전트', avatar: 'glasses' });
+    } finally {
+      posted.length = 0;
+      await settings.update('agentName', undefined, vscode.ConfigurationTarget.Global);
+      await settings.update('agentAvatar', undefined, vscode.ConfigurationTarget.Global);
+      await settle();
+      assert.deepEqual(agentMsg(), { type: 'agent', name: '', avatar: 'robot' }, '비우면 기본 이름·그림');
+    }
+  });
+
   await test('대화 압축: 패널 스위치로 켜면 다음 질문부터 적용되고, 요약은 화면에 안 보이며, 지난 턴은 질문 + 요약 한 쌍으로만 간다', async () => {
     const compression = () => vscode.workspace.getConfiguration('codeAgent').get<boolean>('conversationCompression');
     const settle = () => new Promise((r) => setTimeout(r, 300));

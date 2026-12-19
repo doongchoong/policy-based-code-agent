@@ -10,6 +10,8 @@ import {
   readEndpoints,
   resolveConfig,
   SETTING_DEFAULTS,
+  AGENT_NAME_MAX,
+  AGENT_AVATARS,
   SETTING_KEYS,
   SettingsError,
 } from '../src/core/settings';
@@ -20,6 +22,29 @@ describe('설정 목록', () => {
     const props: Record<string, { default?: unknown }> = pkg.contributes.configuration.properties;
     assert.deepEqual(Object.keys(props).sort(), SETTING_KEYS.map((k) => `codeAgent.${k}`).sort());
     for (const key of SETTING_KEYS) assert.deepEqual(props[`codeAgent.${key}`].default, SETTING_DEFAULTS[key], key);
+  });
+
+  it('에이전트 이름: 앞뒤 공백·줄바꿈을 정리하고 40자에서 자른다', () => {
+    assert.equal(normalizeSettings({}).agentName, '');
+    assert.equal(normalizeSettings({ agentName: '  우리 팀\n 에이전트  ' }).agentName, '우리 팀 에이전트');
+    assert.equal(normalizeSettings({ agentName: 'ㄱ'.repeat(50) }).agentName, 'ㄱ'.repeat(AGENT_NAME_MAX));
+    assert.equal(normalizeSettings({ agentName: 42 }).agentName, '');
+  });
+
+  it('에이전트 그림: 목록에 있는 이름만, 아니면 기본 그림', () => {
+    assert.equal(normalizeSettings({}).agentAvatar, 'robot');
+    assert.equal(normalizeSettings({ agentAvatar: ' glasses ' }).agentAvatar, 'glasses');
+    assert.equal(normalizeSettings({ agentAvatar: 'cat' }).agentAvatar, 'robot');
+    assert.deepEqual([...AGENT_AVATARS], ['robot', 'glasses']);
+  });
+
+  it('에이전트 그림: package.json의 선택지와 화면의 그림 목록이 core 목록과 같다', () => {
+    const pkg = JSON.parse(readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+    assert.deepEqual(pkg.contributes.configuration.properties['codeAgent.agentAvatar'].enum, [...AGENT_AVATARS]);
+    const js = readFileSync(path.join(__dirname, '..', '..', 'media', 'chat.js'), 'utf8');
+    const block = js.slice(js.indexOf('const AVATARS = {'), js.indexOf('const DEFAULT_AVATAR'));
+    const keys = [...block.matchAll(/^ {4}(\w+): \[$/gm)].map((m) => m[1]);
+    assert.deepEqual(keys, [...AGENT_AVATARS]);
   });
 
   it('빠진 키는 기본값, 타입이 틀린 값도 기본값으로 바꾼다', () => {

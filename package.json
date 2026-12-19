@@ -191,6 +191,31 @@
           "description": "대화마다 만든 ID를 이 이름의 헤더로 보냅니다(서버 로그·프롬프트 캐시용). 빈 값이면 보내지 않습니다. OpenCode Go는 x-opencode-session이 필요합니다.",
           "order": 6
         },
+        "codeAgent.agentName": {
+          "type": "string",
+          "default": "",
+          "maxLength": 40,
+          "order": 7,
+          "description": "답변 위에 보이는 에이전트 이름. 비어 있으면 '정책 기반 코드 에이전트'로 보입니다. 40자까지 씁니다. 바꾸면 열려 있는 대화에도 바로 반영됩니다."
+        },
+        "codeAgent.agentAvatar": {
+          "type": "string",
+          "default": "robot",
+          "enum": [
+            "robot",
+            "glasses"
+          ],
+          "enumItemLabels": [
+            "경비 로봇",
+            "큰 안경을 낀 단발머리"
+          ],
+          "enumDescriptions": [
+            "강철 헬멧에 검은 바이저를 쓴 로봇",
+            "큰 안경을 낀 단발머리 사람"
+          ],
+          "order": 8,
+          "description": "답변 위 이름 앞에 보이는 그림. 바꾸면 열려 있는 대화에도 바로 반영됩니다."
+        },
         "codeAgent.checkoutTimeoutSec": {
           "type": "number",
           "default": 600,

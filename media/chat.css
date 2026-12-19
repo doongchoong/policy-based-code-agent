@@ -696,22 +696,25 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   color: var(--ca-muted);
 }
 
+.ca-agent-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ca-avatar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 20px;
   height: 20px;
-  border-radius: 6px;
-  background: var(--ca-accent);
-  color: var(--ca-accent-fg);
 }
 
-.ca-avatar .ca-icon {
-  width: 12px;
-  height: 12px;
-  fill: currentColor;
-  stroke-width: 0.8;
+.ca-robot {
+  display: block;
+  width: 20px;
+  height: 20px;
 }
 
 .ca-agent-body {
@@ -1529,19 +1532,14 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
-  border-radius: 12px;
-  background: var(--ca-accent);
-  color: var(--ca-accent-fg);
+  width: 48px;
+  height: 48px;
   margin-bottom: 4px;
 }
 
-.ca-empty-mark .ca-icon {
-  width: 22px;
-  height: 22px;
-  fill: currentColor;
-  stroke-width: 0.8;
+.ca-empty-mark .ca-robot {
+  width: 48px;
+  height: 48px;
 }
 
 .ca-empty-title {

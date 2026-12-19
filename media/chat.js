@@ -34,7 +34,6 @@
   // ───────────── 아이콘(16×16, 선) ─────────────
   /** @type {Record<string, string[]>} */
   const ICONS = {
-    spark: ['M8 1.8 9.4 6.6 14.2 8 9.4 9.4 8 14.2 6.6 9.4 1.8 8 6.6 6.6Z'],
     symbol: ['M6 3.5H5.2c-.8 0-1.4.6-1.4 1.4v1.6L2.6 8l1.2 1.5v1.6c0 .8.6 1.4 1.4 1.4H6', 'M10 3.5h.8c.8 0 1.4.6 1.4 1.4v1.6L13.4 8l-1.2 1.5v1.6c0 .8-.6 1.4-1.4 1.4H10'],
     goto: ['M2.5 8h7.5', 'M7.2 5.2 10 8l-2.8 2.8', 'M13 3.5v9'],
     agent: ['M8 7.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z', 'M3.8 13.2c.6-2.3 2.2-3.6 4.2-3.6s3.6 1.3 4.2 3.6'],
@@ -80,6 +79,56 @@
       const p = document.createElementNS(SVG, 'path');
       p.setAttribute('d', d);
       svg.append(p);
+    }
+    return svg;
+  }
+
+  // 답변 머리의 그림(이 프로젝트에서 그린 것). 설정 codeAgent.agentAvatar로 고른다.
+  // 32×32 칸, 색은 테마와 상관없이 고정. [태그, 속성] 목록을 위에서부터 겹쳐 그린다.
+  /** @type {Record<string, Array<[string, Record<string, string|number>]>>} */
+  const AVATARS = {
+    // 경비 로봇: 강철 헬멧에 검은 바이저
+    robot: [
+      ['rect', { x: 3.5, y: 13, width: 4, height: 8, rx: 1.5, fill: '#5B6575' }], // 왼쪽 귀판
+      ['rect', { x: 24.5, y: 13, width: 4, height: 8, rx: 1.5, fill: '#5B6575' }], // 오른쪽 귀판
+      ['path', { d: 'M6 14C6 7.6 10.5 3.5 16 3.5S26 7.6 26 14V20C26 24.6 21.8 28.5 16 28.5S6 24.6 6 20Z', fill: '#98A3B3' }], // 헬멧
+      ['path', { d: 'M9.2 9.4C10.2 7.2 12.2 5.6 14.4 5.1', stroke: '#DDE3EA', 'stroke-width': 1.4, 'stroke-linecap': 'round', fill: 'none' }], // 헬멧 광택
+      ['rect', { x: 15.1, y: 3.6, width: 1.8, height: 7, rx: 0.9, fill: '#6F7A8B' }], // 정수리 능선
+      ['rect', { x: 6, y: 11.2, width: 20, height: 6.2, rx: 2.6, fill: '#161A22' }], // 바이저
+      ['rect', { x: 8.6, y: 13.6, width: 14.8, height: 1.5, rx: 0.75, fill: '#4FD8FF' }], // 바이저 빛줄
+      ['path', { d: 'M10.2 19.8H21.8C21.8 23.9 19.3 26.4 16 26.4S10.2 23.9 10.2 19.8Z', fill: '#C8D0DA' }], // 턱판
+      ['rect', { x: 13.6, y: 22.3, width: 4.8, height: 1.2, rx: 0.6, fill: '#4A5363' }], // 입
+    ],
+    // 큰 안경을 낀 단발머리: 얼굴만, 옆으로 넓게 퍼진 둥근 안경(빛이 반사돼 눈은 안 보임)
+    glasses: [
+      ['path', { d: 'M16 5.8C16.4 4.2 18 3.6 19 4.2C17.6 4.4 16.9 5.1 16.6 6.2Z', fill: '#5B3A2E' }], // 삐친 머리
+      ['path', { d: 'M4 18C4 10.5 9.4 5.5 16 5.5S28 10.5 28 18V25C28 26.1 27.1 27 26 27H6C4.9 27 4 26.1 4 25Z', fill: '#5B3A2E' }], // 단발
+      ['ellipse', { cx: 16, cy: 19.5, rx: 9.2, ry: 8.4, fill: '#F7CFAF' }], // 얼굴
+      ['path', { d: 'M7 16V14.5C7 10.2 11 7.4 16 7.4S25 10.2 25 14.5V16C22.4 14.8 19.3 14.3 16 14.3S9.6 14.8 7 16Z', fill: '#5B3A2E' }], // 앞머리
+      ['ellipse', { cx: 10.8, cy: 25.6, rx: 1.4, ry: 0.8, fill: '#F29B9B', 'fill-opacity': 0.7 }], // 왼쪽 볼
+      ['ellipse', { cx: 21.2, cy: 25.6, rx: 1.4, ry: 0.8, fill: '#F29B9B', 'fill-opacity': 0.7 }], // 오른쪽 볼
+      ['path', { d: 'M14.7 25.4Q16 26.5 17.3 25.4', stroke: '#B4534A', 'stroke-width': 1, 'stroke-linecap': 'round', fill: 'none' }], // 입
+      ['circle', { cx: 10.4, cy: 19.2, r: 4.9, fill: '#DCEBFF', 'fill-opacity': 0.55, stroke: '#26324D', 'stroke-width': 0.9 }], // 왼쪽 안경알(정원)
+      ['circle', { cx: 21.6, cy: 19.2, r: 4.9, fill: '#DCEBFF', 'fill-opacity': 0.55, stroke: '#26324D', 'stroke-width': 0.9 }], // 오른쪽 안경알(정원)
+      ['rect', { x: 15, y: 18.45, width: 2, height: 0.8, rx: 0.4, fill: '#26324D' }], // 안경 코다리
+      ['path', { d: 'M7.4 19.6L10.8 16.2', stroke: '#FFFFFF', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 왼쪽 반사(굵은 줄)
+      ['path', { d: 'M9.6 21.6L12.6 18.6', stroke: '#FFFFFF', 'stroke-width': 0.8, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 왼쪽 반사(가는 줄)
+      ['path', { d: 'M18.6 19.6L22 16.2', stroke: '#FFFFFF', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 오른쪽 반사(굵은 줄)
+      ['path', { d: 'M20.8 21.6L23.8 18.6', stroke: '#FFFFFF', 'stroke-width': 0.8, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 오른쪽 반사(가는 줄)
+    ],
+  };
+  const DEFAULT_AVATAR = 'robot';
+
+  /** 답변 머리 그림. 모르는 이름이면 기본 그림 */
+  function avatarIcon(kind) {
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '0 0 32 32');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'ca-robot');
+    for (const [tag, attrs] of AVATARS[kind] ?? AVATARS[DEFAULT_AVATAR]) {
+      const shape = document.createElementNS(SVG, tag);
+      for (const [k, v] of Object.entries(attrs)) shape.setAttribute(k, String(v));
+      svg.append(shape);
     }
     return svg;
   }
@@ -282,6 +331,10 @@
       'TODO 주석을 모두 찾아 정리해줘',
     ],
     emptyTitle: '무엇을 도와드릴까요?',
+    /** 답변 머리의 이름. 비면 DEFAULT_AGENT_NAME (호스트가 agent 메시지로 바꿈) */
+    agentName: '',
+    /** 답변 머리의 그림 이름(AVATARS의 키) */
+    agentAvatar: DEFAULT_AVATAR,
     emptyText: '워크스페이스 코드를 찾아보고 고칠 내용을 제안합니다. 읽기 전용 파일은 체크아웃한 뒤에 반영합니다.',
   };
 
@@ -326,11 +379,14 @@
     });
   }
 
+  const DEFAULT_AGENT_NAME = '정책 기반 코드 에이전트';
+  const agentName = () => state.agentName || DEFAULT_AGENT_NAME;
+
   // ───────────── 빈 화면 ─────────────
   function renderEmpty() {
     const empty = el('div', 'ca-empty');
     const mark = el('div', 'ca-empty-mark');
-    mark.append(icon('spark'));
+    mark.append(avatarIcon(state.agentAvatar));
     const chips = el('div', 'ca-suggest');
     for (const s of state.suggestions) {
       const chip = button('ca-chip', s);
@@ -395,8 +451,8 @@
     const root = el('div', 'ca-turn ca-turn-agent');
     const head = el('div', 'ca-agent-head');
     const avatar = el('span', 'ca-avatar');
-    avatar.append(icon('spark'));
-    head.append(avatar, el('span', 'ca-agent-name', '정책 기반 코드 에이전트'));
+    avatar.append(avatarIcon(state.agentAvatar));
+    head.append(avatar, el('span', 'ca-agent-name', agentName()));
     const bodyEl = el('div', 'ca-agent-body');
     const foot = el('div', 'ca-agent-foot');
     foot.hidden = true;
@@ -2063,6 +2119,13 @@
       case 'compression':
         state.compression = m.on === true;
         renderCompression();
+        break;
+      case 'agent':
+        // 이미 그린 답변의 이름·그림도 바꾼다.
+        state.agentName = typeof m.name === 'string' ? m.name.trim().slice(0, 40) : '';
+        state.agentAvatar = typeof m.avatar === 'string' && Object.hasOwn(AVATARS, m.avatar) ? m.avatar : DEFAULT_AVATAR;
+        for (const n of log.querySelectorAll('.ca-agent-name')) n.textContent = agentName();
+        for (const n of log.querySelectorAll('.ca-avatar, .ca-empty-mark')) n.replaceChildren(avatarIcon(state.agentAvatar));
         break;
       case 'suggestNewChat':
         addSuggestNewChat(m);

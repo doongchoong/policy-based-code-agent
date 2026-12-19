@@ -143,6 +143,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       vscode.window.tabGroups.onDidChangeTabs(refreshContext),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('codeAgent.blockedPaths')) refreshContext();
+        if (e.affectsConfiguration('codeAgent.agentName') || e.affectsConfiguration('codeAgent.agentAvatar')) this.postAgent();
         if (e.affectsConfiguration('codeAgent.conversationCompression')) {
           const on = compressionSetting();
           this.post({ type: 'compression', on });
@@ -169,6 +170,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     view.onDidDispose(() => {
       this.view = undefined;
     });
+  }
+
+  /** 답변 머리의 이름·그림(설정 agentName, agentAvatar) */
+  private postAgent(): void {
+    const { agentName, agentAvatar } = localSettings();
+    this.post({ type: 'agent', name: agentName, avatar: agentAvatar });
   }
 
   answerCheckout(id: string, answer: 'continue' | 'suggest'): void {
@@ -861,6 +868,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this.runLogOpen = false;
         this.post({ type: 'busy', busy: this.busy });
         this.post({ type: 'compression', on: compressionSetting() });
+        this.postAgent();
         this.postContext(true);
         break;
       case 'setCompression':

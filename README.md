@@ -92,6 +92,8 @@ npm run test:live
 | `codeAgent.skillsUrl` | (빈 값) | **스킬 API**. 비어 있으면 스킬 없음 |
 | `codeAgent.mcpUrl` | (빈 값) | **MCP 서버**(Streamable HTTP). 비어 있으면 MCP 툴 없음 |
 | `codeAgent.sessionHeader` | (빈 값) | 대화 ID를 실어 보낼 헤더 이름. 서버 로그·프롬프트 캐시용. OpenCode Go는 `x-opencode-session` |
+| `codeAgent.agentName` | (빈 값) | 답변 위에 보이는 에이전트 이름(40자까지). 비어 있으면 "정책 기반 코드 에이전트". 바꾸면 열린 대화에도 바로 반영 |
+| `codeAgent.agentAvatar` | `robot` | 이름 앞 그림. `robot`(경비 로봇) 또는 `glasses`(큰 안경을 낀 단발머리). 바꾸면 열린 대화에도 바로 반영 |
 | `codeAgent.blockedPaths` | `.git`, `.env`, 키·인증서 등 | 읽기·쓰기를 막을 glob |
 | `codeAgent.disabledTools` | `[]` | **모델에게 주지 않을 툴 이름**(로컬·`load_skill`·MCP 모두). 예: `["delete_file", "rename_file"]`. 아래 "툴 끄기" 참고 |
 | `codeAgent.maxIterations` | 25 | 질문 하나에 LLM을 부르는 최대 횟수 |
