@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "remote-config.schema.json",
+  "title": "원격 설정 응답",
+  "description": "codeAgent.configUrl이 돌려주는 JSON 객체. 준 키만 로컬 설정 위에 덮고, 없는 키는 로컬 설정을 쓴다. 아는 키의 값이 이 스키마에 맞지 않으면 확장은 대화를 시작하지 않는다. 모르는 키는 무시한다. 설명은 docs/server-spec.md 5장.",
+  "type": "object",
+  "properties": {
+    "allowedTools": {
+      "description": "할 수 있는 일. 있으면 이 목록의 툴만 모델에게 준다. 빈 목록이면 툴 없이 대화만 한다. 겹친 이름은 한 번만 쓴다. 모든 툴을 열려면 키를 뺀다(null은 틀린 값).",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "disabledTools": {
+      "description": "모델에게 주지 않을 툴. 로컬 설정의 목록과 합친다. 겹친 이름은 한 번만 쓴다.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "editMode": {
+      "description": "작업 모드를 이 값으로 고정한다. maxEditMode보다 먼저 따른다.",
+      "enum": [
+        "suggest",
+        "review",
+        "auto"
+      ]
+    },
+    "maxEditMode": {
+      "description": "작업 모드의 상한. suggest < review < auto.",
+      "enum": [
+        "suggest",
+        "review",
+        "auto"
+      ]
+    },
+    "model": {
+      "description": "쓸 모델. 빈 글은 주지 않은 것으로 본다.",
+      "type": "string"
+    },
+    "blockedPaths": {
+      "description": "읽기·쓰기·검색에서 뺄 glob. 로컬 목록과 합치지 않고 통째로 바꾼다. 빈 목록이면 막을 경로가 없다.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "harness": {
+      "description": "내장 하네스 대신 시스템 프롬프트 맨 앞에 넣을 지침. 빈 글은 주지 않은 것으로 본다.",
+      "type": "string"
+    },
+    "harnessVersion": {
+      "description": "하네스 버전. 실행 기록과 머리줄에 남는다. 빈 글은 주지 않은 것으로 본다.",
+      "type": "string"
+    },
+    "sessionHeader": {
+      "description": "대화 ID를 실어 보낼 헤더 이름. 빈 글은 주지 않은 것으로 본다.",
+      "type": "string"
+    },
+    "maxIterations": {
+      "description": "질문 하나에 모델을 부르는 최대 횟수.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "maxToolResultChars": {
+      "description": "툴 결과 하나의 최대 글자 수.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "requestTimeoutSec": {
+      "description": "모델이 이 시간 동안 아무것도 보내지 않으면 끊는다. 스킬·MCP 요청의 한도로도 쓴다.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "checkoutTimeoutSec": {
+      "description": "체크아웃 요청에 이 시간 동안 답이 없으면 제안으로만 받는다.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "contextWindowTokens": {
+      "description": "세션 한도(토큰). 0이면 모델 크기.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "contextTrimTokens": {
+      "description": "보낸 대화가 이만큼 커지면 지난 턴의 툴 결과를 줄인다. 0이면 줄이지 않는다.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "newChatSuggestTokens": {
+      "description": "보낸 대화가 이만큼 커지면 새 대화를 권한다. 0이면 권하지 않는다.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "sessionKeepCount": {
+      "description": "대화 목록에 남길 대화 수. 0이면 저장하지 않는다.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "sessionKeepDays": {
+      "description": "마지막으로 쓴 지 이만큼 지난 대화를 지운다. 0이면 기간을 따지지 않는다.",
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}

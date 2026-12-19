@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
-import { panelToHostTypes } from '../test/protocolDoc';
+import { panelToHostTypes, serverSpecToolNames } from '../test/protocolDoc';
 import * as vscode from 'vscode';
 import type { ChangeSet } from '../src/vsc/changeSet';
 import type { ChatViewProvider } from '../src/vsc/chatView';
@@ -72,6 +72,22 @@ export async function run(): Promise<void> {
       }
       requests.push(JSON.parse(body));
       headersSeen.push(req.headers);
+      // 서버 규격 6장의 프록시 검사: 할 수 있는 일 목록이 있으면 tools와 지난 tool_calls의 이름을 본다.
+      const allowed: unknown = configExtra.allowedTools;
+      if (Array.isArray(allowed)) {
+        const r = requests.at(-1);
+        const names: string[] = [
+          ...(r.tools ?? []).map((t: Json) => t.function.name),
+          ...(r.messages ?? []).flatMap((m: Json) => (m.tool_calls ?? []).map((c: Json) => c.function.name)),
+        ];
+        const bad = names.filter((n) => !allowed.includes(n));
+        if (bad.length) {
+          res
+            .writeHead(403, { 'Content-Type': 'application/json' })
+            .end(JSON.stringify({ error: { type: 'policy', code: 'tool_not_allowed', message: `허용되지 않은 툴입니다: ${bad.join(', ')}` } }));
+          return;
+        }
+      }
       const step = queue.shift();
       if (!step) {
         res.writeHead(500).end('각본이 끝났습니다');
@@ -179,6 +195,13 @@ export async function run(): Promise<void> {
         'open_file',
         'explore',
       ],
+    );
+    // 서버 규격 문서의 툴 이름 표가 확장이 실제로 보내는 툴과 같아야 한다(load_skill은 스킬 API가 있을 때만).
+    assert.deepEqual(
+      serverSpecToolNames(path.join(__dirname, '../..'))
+        .filter((n) => n !== 'load_skill')
+        .sort(),
+      requests[0].tools.map((t: Json) => t.function.name).sort(),
     );
     assert.ok(posted.some((m) => m.type === 'rateLimit' && m.info.remainingRequests === '42'));
     // 화면에는 수정 내용(diff)을 따로 보내고, 모델에게는 보내지 않는다.
@@ -1029,6 +1052,7 @@ export async function run(): Promise<void> {
     await settingsG.update('disabledTools', ['delete_file', 'rename_file', 'get_problems', 'write_file'], vscode.ConfigurationTarget.Global);
     try {
       await api.provider.newChat();
+      const from = requests.length;
       // 없는 파일을 고치려 하면 원래는 "write_file로 만드세요"라고 알려 주는데, 끈 툴이면 그 말이 없어야 한다.
       queue.push(
         { calls: [['plan_edits', { paths: ['brand-new.txt'] }], ['edit_file', { path: 'brand-new.txt', old_string: 'a', new_string: 'b' }]] },
@@ -1054,10 +1078,16 @@ export async function run(): Promise<void> {
           'explore',
         ],
       );
-      const [plan, edit, write] = toolResults();
+      const [plan, edit, ...rest] = req.messages.filter((m: Json) => m.role === 'tool').map((m: Json) => m.content);
       assert.match(plan, /brand-new\.txt: 없는 파일/);
       assert.match(edit, /파일이 없습니다/);
-      assert.match(write, /없는 툴입니다: write_file/, '끈 툴을 억지로 불러도 실행하지 않는다');
+      assert.deepEqual(rest, [], '없는 툴의 호출에는 툴 결과를 만들지 않는다');
+      // 끈 툴을 억지로 불러도 실행하지 않고, 다음 요청 한 번에만 알린다(기록에는 남기지 않음).
+      assert.match(req.messages.at(-1).content, /^\[확장 알림\] 없는 툴입니다: write_file/);
+      assert.ok(
+        requests.slice(from).every((r) => !r.messages.some((m: Json) => (m.tool_calls ?? []).some((c: Json) => c.function.name === 'write_file'))),
+        '없는 툴의 호출은 어느 요청의 tool_calls에도 없다',
+      );
       assert.ok(!fs.existsSync(p('brand-new.txt')));
       // 모델이 억지로 부른 호출(assistant 메시지)을 빼면, 툴 목록·프롬프트·결과 어디에도 끈 툴 이름이 없다.
       const sent = JSON.stringify({ tools: req.tools, messages: req.messages.filter((m: Json) => m.role !== 'assistant') });
@@ -1076,8 +1106,12 @@ export async function run(): Promise<void> {
       await send('파일 만들어줘');
       const req = requests.at(-1);
       assert.deepEqual(req.tools.map((t: Json) => t.function.name), ['read_file', 'grep', 'edit_file', 'delete_file']);
-      assert.match(toolResults()[0], /없는 툴입니다: write_file/);
+      assert.match(req.messages.at(-1).content, /^\[확장 알림\] 없는 툴입니다: write_file/);
       assert.ok(!fs.existsSync(p('should-not-exist.txt')));
+      // 지어낸 호출을 기록에 남기지 않으므로, 지난 툴 호출까지 보는 서버 검사에 다음 질문도 걸리지 않는다(send가 오류 없음을 확인).
+      queue.push({ text: '이어서 답합니다' });
+      await send('이어서 물어볼게');
+      assert.doesNotMatch(JSON.stringify(requests.at(-1).messages), /write_file|확장 알림/);
       // 허용 목록에 write_file이 없으니 edit_file도 "write_file로 만드세요"라고 하지 않는다.
       assert.doesNotMatch(JSON.stringify(req.tools), /write_file/);
       assert.notEqual(posted.filter((m) => m.type === 'editMode').at(-1)?.editable, false, 'edit_file이 있으면 작업 모드 칩을 보인다');
@@ -1088,6 +1122,21 @@ export async function run(): Promise<void> {
       queue.push({ text: '읽기만' });
       await send('읽기만 하는 대화');
       assert.equal(posted.filter((m) => m.type === 'editMode').at(-1)?.editable, false);
+    } finally {
+      configExtra = {};
+    }
+  });
+
+  await test('원격 설정 값이 규격에 맞지 않으면(allowedTools가 글 하나) 모든 툴을 열지 않고 대화를 시작하지 않는다', async () => {
+    configExtra = { allowedTools: 'read_file' };
+    try {
+      await api.provider.newChat();
+      const before = requests.length;
+      posted.length = 0;
+      await api.provider.send('시작해줘');
+      const err = posted.find((m) => m.type === 'error');
+      assert.match(err?.text ?? '', /규격에 맞지 않아 시작하지 않습니다: allowedTools\(빈 글이 없는 글 목록이어야 함\)/);
+      assert.equal(requests.length, before, '모델 요청을 보내지 않는다');
     } finally {
       configExtra = {};
     }
@@ -1227,7 +1276,8 @@ export async function run(): Promise<void> {
     );
     // 하위 대화에서 고치기를 억지로 불러도 실행하지 않는다.
     const subResults = requests.at(-2).messages.filter((m: Json) => m.role === 'tool').map((m: Json) => m.content);
-    assert.match(subResults[1], /없는 툴입니다: write_file/);
+    assert.equal(subResults.length, 1, '없는 툴의 호출에는 툴 결과를 만들지 않는다');
+    assert.match(subResults[0], /bee[\s\S]*\(없는 툴입니다: write_file\. 실행하지 않았습니다/, '같은 응답의 없는 툴은 마지막 툴 결과 뒤에 알린다');
     assert.equal(await docText('b.txt'), bBefore);
     const main = requests.at(-1).messages;
     assert.deepEqual(main.filter((m: Json) => m.role === 'tool').map((m: Json) => m.content), ['[하위 에이전트 보고 · 툴 2번 사용]\nb.txt:1 bee']);
@@ -1581,6 +1631,21 @@ export async function run(): Promise<void> {
     const root = path.join(__dirname, '../..');
     const handled = ((api.provider as Json).router.types() as string[]).slice().sort();
     assert.deepEqual(handled, [...new Set(panelToHostTypes(root))].sort());
+  });
+
+  await test('실제 웹뷰: 패널 스크립트가 CSP 아래에서 모두 실려 화면이 ready를 보낸다', async () => {
+    // 화면이 ready를 보내면 호스트가 상태를 다시 보낸다(다시 그리기). 그 가운데 agent는 다른 때는 설정을 바꿔야만 나간다.
+    const redrawn = new Promise<void>((resolve) => {
+      const sub = api.provider.onDidPost((m) => {
+        if (m.type === 'agent') {
+          sub.dispose();
+          resolve();
+        }
+      });
+    });
+    await vscode.commands.executeCommand('codeAgent.chat.focus');
+    const timeout = new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), 15000));
+    assert.notEqual(await Promise.race([redrawn, timeout]), 'timeout', '패널이 ready를 보내지 않음(스크립트가 실리지 않았거나 오류)');
   });
 
   await test('새 대화는 시스템 프롬프트부터 다시 시작한다', async () => {

@@ -91,9 +91,70 @@ describe('Agent', () => {
       signal: new AbortController().signal,
     });
     const tools = agent.messages.filter((m) => m.role === 'tool').map((m) => m.content);
-    assert.match(tools[0], /없는 툴/);
-    assert.match(tools[1], /JSON/);
-    assert.match(tools[2], /오류: 터짐/);
+    assert.equal(tools.length, 2, '없는 툴의 호출에는 툴 결과를 만들지 않는다');
+    assert.match(tools[0], /JSON/);
+    assert.match(tools[1], /오류: 터짐/);
+    assert.match(tools[1], /없는 툴입니다: nope\. 실행하지 않았습니다\. 쓸 수 있는 툴: echo, fail/, '같은 응답의 없는 툴은 마지막 툴 결과 뒤에 알린다');
+    const called = agent.messages.flatMap((m) => (m.role === 'assistant' ? (m.tool_calls ?? []) : [])).map((c) => c.function.name);
+    assert.deepEqual(called, ['echo', 'fail'], '없는 툴의 호출은 기록에 남기지 않는다(다음 요청에 실리면 서버가 막음)');
+  });
+
+  it('없는 툴만 부르면 그 응답은 기록에 남기지 않고, 다음 요청 한 번에만 안내를 붙여 다시 부른다', async () => {
+    const sent: Array<Array<{ role: string; content?: unknown; tool_calls?: unknown }>> = [];
+    const results: CompletionResult[] = [
+      { content: '테스트를 돌려 볼게요', toolCalls: [call('a', 'run_shell', { cmd: 'npm test' })], finishReason: 'tool_calls' },
+      { content: '', toolCalls: [call('b', 'echo', { text: 'x' })], finishReason: 'tool_calls' },
+      { content: '끝', toolCalls: [], finishReason: 'stop' },
+    ];
+    const shown: Array<[string, string, boolean]> = [];
+    const agent = new Agent('sys');
+    const outcome = await agent.run('테스트 돌려줘', {
+      chat: async (messages) => {
+        sent.push(messages.map((m) => ({ ...m })));
+        return results.shift()!;
+      },
+      tools: [echo],
+      maxIterations: 5,
+      maxToolResultChars: 1000,
+      signal: new AbortController().signal,
+      events: { onToolEnd: (c, r, isError) => shown.push([c.function.name, r, isError]) },
+    });
+    assert.equal(outcome, 'done');
+    // 두 번째 요청에만 안내가 붙는다: 그 응답(글만) + 확장 알림.
+    assert.deepEqual(sent[1].slice(-2).map((m) => m.role), ['assistant', 'user']);
+    assert.equal(sent[1].at(-2)?.content, '테스트를 돌려 볼게요');
+    assert.equal(sent[1].at(-2)?.tool_calls, undefined);
+    assert.match(String(sent[1].at(-1)?.content), /^\[확장 알림\] 없는 툴입니다: run_shell\. 실행하지 않았습니다\. 쓸 수 있는 툴: echo/);
+    // 세 번째 요청과 남은 기록에는 안내도, 없는 툴 이름도 없다. 질문(user)은 하나뿐이다.
+    for (const msgs of [sent[2], agent.messages]) {
+      assert.doesNotMatch(JSON.stringify(msgs), /run_shell|확장 알림/);
+      assert.equal(msgs.filter((m) => m.role === 'user').length, 1);
+    }
+    assert.equal(agent.turns, 1);
+    // 화면에는 실패한 단계로 보인다.
+    assert.equal(shown[0][0], 'run_shell');
+    assert.equal(shown[0][2], true);
+    assert.match(shown[0][1], /^오류: 없는 툴입니다: run_shell/);
+  });
+
+  it('없는 툴만 계속 부르면 반복 상한에서 멈추고, 툴이 하나도 없으면 글로만 답하라고 안내한다', async () => {
+    const sent: string[] = [];
+    const agent = new Agent('sys');
+    const outcome = await agent.run('hi', {
+      chat: async (messages) => {
+        sent.push(String(messages.at(-1)?.content));
+        return { content: '', toolCalls: [call('a', 'ghost', {})], finishReason: 'tool_calls' };
+      },
+      tools: [],
+      maxIterations: 3,
+      maxToolResultChars: 1000,
+      signal: new AbortController().signal,
+    });
+    assert.equal(outcome, 'max_iterations');
+    assert.equal(sent.length, 3);
+    assert.match(sent[1], /없는 툴입니다: ghost\. 실행하지 않았습니다\. 이 대화에서는 툴을 쓸 수 없습니다/);
+    assert.doesNotMatch(JSON.stringify(agent.messages), /ghost/);
+    assert.deepEqual(agent.messages.map((m) => m.role), ['system', 'user']);
   });
 
   it('긴 툴 결과는 상한에서 자른다', async () => {

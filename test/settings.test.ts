@@ -167,12 +167,11 @@ describe('resolveConfig', () => {
     assert.equal(c.llmUrl, `${llm}/v1`);
   });
 
-  it('원격 설정은 맞는 값만 덮고, 주소·대화 압축은 로컬 값을 지킨다', async () => {
+  it('원격 설정은 준 키만 덮고, 주소·대화 압축은 로컬 값을 지킨다', async () => {
     remote = {
       model: 'remote-model',
-      maxIterations: 0,
       maxToolResultChars: 999,
-      blockedPaths: ['**/secret/**', 1],
+      blockedPaths: ['**/secret/**'],
       newChatSuggestTokens: 0,
       sessionKeepDays: 3,
       sessionHeader: '',
@@ -180,7 +179,7 @@ describe('resolveConfig', () => {
       harnessVersion: 'h-1',
       llmUrl: 'http://evil.example',
       conversationCompression: true,
-      disabledTools: ['delete_file', 'rename_file', 7],
+      disabledTools: ['delete_file', 'rename_file'],
     };
     const c = await resolveConfig(
       { llmUrl: llm, configUrl: `${llm}/config`, model: 'local-model', sessionHeader: 'x-local', disabledTools: ['get_problems', 'delete_file'] },
@@ -188,7 +187,7 @@ describe('resolveConfig', () => {
     );
     assert.deepEqual(c.disabledTools, ['get_problems', 'delete_file', 'rename_file'], '끌 툴은 로컬과 원격을 합친다');
     assert.equal(c.model, 'remote-model');
-    assert.equal(c.maxIterations, SETTING_DEFAULTS.maxIterations, '0은 반복 횟수로 맞지 않아 무시');
+    assert.equal(c.maxIterations, SETTING_DEFAULTS.maxIterations, '주지 않은 키는 로컬 값');
     assert.equal(c.maxToolResultChars, 999);
     assert.deepEqual(c.blockedPaths, ['**/secret/**']);
     assert.equal(c.newChatSuggestTokens, 0, '원격에서도 0으로 끌 수 있다');
@@ -228,9 +227,9 @@ describe('resolveConfig', () => {
   });
 
   it('원격 설정이 할 수 있는 일 목록을 주면 그대로 쓰고, 없으면 제한 없음', async () => {
-    remote = { model: 'm', allowedTools: ['read_file', 'grep', 'read_file', 3, 'io_find'] };
+    remote = { model: 'm', allowedTools: ['read_file', 'grep', 'read_file', 'io_find'] };
     const c = await resolveConfig({ llmUrl: llm, configUrl: `${llm}/config` }, undefined);
-    assert.deepEqual(c.allowedTools, ['read_file', 'grep', 'io_find'], '글자만, 겹치면 한 번');
+    assert.deepEqual(c.allowedTools, ['read_file', 'grep', 'io_find'], '겹치면 한 번');
 
     remote = { model: 'm', allowedTools: [] };
     const empty = await resolveConfig({ llmUrl: llm, configUrl: `${llm}/config` }, undefined);
@@ -238,6 +237,32 @@ describe('resolveConfig', () => {
 
     const local = await resolveConfig({ llmUrl: llm, model: 'm' }, undefined);
     assert.equal(local.allowedTools, undefined, '원격 설정이 없으면 목록 없음(모든 툴)');
+  });
+
+  it('원격 설정 값이 규격에 맞지 않으면 시작하지 않는다(틀린 값을 버리면 정책보다 넓게 열릴 수 있으므로)', async () => {
+    const cases: Array<[Record<string, unknown>, RegExp]> = [
+      [{ allowedTools: 'read_file' }, /allowedTools\(빈 글이 없는 글 목록이어야 함\)/],
+      [{ allowedTools: null }, /allowedTools\(/],
+      [{ allowedTools: ['read_file', 3] }, /allowedTools\(/],
+      [{ disabledTools: 'delete_file' }, /disabledTools\(/],
+      [{ blockedPaths: ['**/secret/**', ''] }, /blockedPaths\(/],
+      [{ maxIterations: 0 }, /maxIterations\(양수여야 함\)/],
+      [{ contextWindowTokens: 1.5 }, /contextWindowTokens\(0 이상 정수여야 함\)/],
+      [{ model: 3 }, /model\(글이어야 함\)/],
+      [{ harness: ['x'] }, /harness\(글이어야 함\)/],
+    ];
+    for (const [r, re] of cases) {
+      remote = { model: 'm', ...r };
+      await assert.rejects(
+        resolveConfig({ llmUrl: llm, configUrl: `${llm}/config` }, undefined),
+        (e: unknown) => e instanceof Error && re.test(e.message) && /시작하지 않습니다/.test(e.message),
+        JSON.stringify(r),
+      );
+    }
+    // 빈 글(모델·헤더·하네스)은 주지 않은 것으로 보고, 모르는 키는 무시한다.
+    remote = { model: '', sessionHeader: '', harness: '', harnessVersion: '', laterKey: { a: 1 } };
+    const c = await resolveConfig({ llmUrl: llm, configUrl: `${llm}/config`, model: 'local' }, undefined);
+    assert.deepEqual([c.model, c.sessionHeader, c.harness, c.harnessVersion], ['local', '', undefined, undefined]);
   });
 
   it('컨텍스트 크기: 서버마다 다른 이름(limit.context, context_length, max_model_len 등)을 읽고, 모르면 0', () => {
@@ -287,7 +312,7 @@ describe('resolveConfig', () => {
     assert.deepEqual([none.contextWindowTokens, none.contextWindowFrom], [0, undefined], '기본값은 0(모델 크기)');
   });
 
-  it('작업 모드: 원격 설정의 maxEditMode는 상한, editMode는 고정. 잘못된 값은 무시한다', async () => {
+  it('작업 모드: 원격 설정의 maxEditMode는 상한, editMode는 고정. 잘못된 값이면 시작하지 않는다', async () => {
     const base = { llmUrl: llm, configUrl: `${llm}/config`, model: 'm', editMode: 'auto' };
     remote = { maxEditMode: 'review' };
     let c = await resolveConfig(base, 't');
@@ -296,8 +321,7 @@ describe('resolveConfig', () => {
     c = await resolveConfig(base, 't');
     assert.deepEqual([c.editMode, c.editPolicy], ['suggest', { forced: 'suggest' }]);
     remote = { maxEditMode: 'all', editMode: 3 };
-    c = await resolveConfig(base, 't');
-    assert.deepEqual([c.editMode, c.editPolicy], ['auto', undefined], '잘못된 값이면 정책 없음');
+    await assert.rejects(resolveConfig(base, 't'), /editMode\(suggest, review, auto 가운데 하나여야 함\), maxEditMode\(/, '잘못된 값이면 상한 없이 열지 않는다');
     remote = {};
     c = await resolveConfig(base, 't');
     assert.deepEqual([c.editMode, c.editPolicy], ['auto', undefined]);

@@ -123,6 +123,26 @@ export function cutAtTurn(messages: readonly ChatMessage[], turn: number): ChatM
   return i < 0 ? [...messages] : messages.slice(0, i);
 }
 
+/** 모델이 툴 목록에 없는 이름을 불렀을 때의 안내. 쓸 수 있는 툴은 이 대화에서 허용한 것만 적는다. */
+export function unknownToolsNote(calls: readonly ToolCall[], byName: ReadonlyMap<string, unknown>): string {
+  const names = [...new Set(calls.map((c) => c.function.name))].join(', ');
+  const usable = [...byName.keys()];
+  return `없는 툴입니다: ${names}. 실행하지 않았습니다. ${usable.length ? `쓸 수 있는 툴: ${usable.join(', ')}` : '이 대화에서는 툴을 쓸 수 없습니다. 글로만 답하세요.'}`;
+}
+
+/**
+ * 모델이 없는 툴만 불렀을 때, 다음 요청 한 번에만 덧붙일 두 메시지(그 응답 + 안내).
+ * 그 응답은 tool_calls 없이 글로만 남기고, 안내는 user 메시지로 준다. 기록에는 넣지 않으므로
+ * 질문 경계(user 메시지)가 그대로이고, 요청 앞부분이 같아 서버 캐시도 맞는다.
+ */
+export function unknownCallsNudge(content: string, calls: readonly ToolCall[], note: string): ChatMessage[] {
+  const said = content.trim() || `(툴 호출: ${calls.map((c) => c.function.name).join(', ')})`;
+  return [
+    { role: 'assistant', content: said },
+    { role: 'user', content: `[확장 알림] ${note} 다시 시도하거나, 툴 없이 할 수 있는 만큼 답하세요.` },
+  ];
+}
+
 export function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
   return `${text.slice(0, max)}\n…(결과가 길어 ${max}자에서 잘랐습니다. 범위를 좁혀 다시 요청하세요.)`;
@@ -201,6 +221,8 @@ export class Agent {
     this.messages.push({ role: 'user', content: userText });
     let outcome: RunOutcome | 'error' = 'error';
     const end = (r: RunOutcome): RunOutcome => (outcome = r);
+    // 모델이 없는 툴만 불렀을 때 다음 요청 한 번에만 붙이는 안내. 기록에는 남기지 않는다(unknownCallsNudge).
+    let nudge: ChatMessage[] = [];
 
     try {
       for (let i = 0; i < o.maxIterations; i++) {
@@ -217,22 +239,39 @@ export class Agent {
               },
             }
           : ev;
-        const res = await o.chat(this.messages, specs, cb, o.signal);
+        const res = await o.chat(nudge.length ? [...this.messages, ...nudge] : this.messages, specs, cb, o.signal);
+        nudge = [];
         if (filter) {
           const rest = filter.end();
           if (rest) ev.onDelta?.(rest);
         }
         ev.onTurnEnd?.(this.compress ? splitSummary(res.content).visible : res.content, res.usage);
 
-        this.messages.push(assistantMessage(res.content, res.toolCalls));
-        if (!res.toolCalls.length) return end('done');
+        // 툴 목록에 없는 이름의 호출은 실행하지 않고, 기록의 tool_calls에도 넣지 않는다.
+        // 기록에 남으면 다음 요청마다 그 이름이 실려, 지난 툴 호출까지 검사하는 서버(LLM 프록시)가 대화를 막는다.
+        const known = res.toolCalls.filter((c) => byName.has(c.function.name));
+        const unknown = res.toolCalls.filter((c) => !byName.has(c.function.name));
+        const note = unknown.length ? unknownToolsNote(unknown, byName) : '';
+        for (const call of unknown) {
+          ev.onToolStart?.(call);
+          ev.onToolEnd?.(call, `오류: ${note}`, true);
+        }
+        if (unknown.length && !known.length) {
+          nudge = unknownCallsNudge(res.content, unknown, note);
+          continue;
+        }
 
-        for (const call of res.toolCalls) {
+        this.messages.push(assistantMessage(res.content, known));
+        if (!known.length) return end('done');
+
+        for (const [k, call] of known.entries()) {
           if (o.signal.aborted) return end('aborted');
           ev.onToolStart?.(call);
           const { text, isError, display } = await this.execute(call, byName, o.signal);
           const content = truncate(text, o.maxToolResultChars);
-          this.messages.push({ role: 'tool', tool_call_id: call.id, content });
+          // 같은 응답의 없는 툴 호출은 마지막 툴 결과 뒤에 알린다(따로 메시지를 넣으면 질문 경계가 흐트러짐).
+          const sent = note && k === known.length - 1 ? `${content}\n\n(${note})` : content;
+          this.messages.push({ role: 'tool', tool_call_id: call.id, content: sent });
           ev.onToolEnd?.(call, content, isError, display);
         }
       }
@@ -273,12 +312,7 @@ export class Agent {
     signal: AbortSignal,
   ): Promise<{ text: string; isError: boolean; display?: ToolDisplay }> {
     const tool = byName.get(call.function.name);
-    if (!tool) {
-      return {
-        text: `오류: 없는 툴입니다: ${call.function.name}. 쓸 수 있는 툴: ${[...byName.keys()].join(', ')}`,
-        isError: true,
-      };
-    }
+    if (!tool) return { text: `오류: ${unknownToolsNote([call], byName)}`, isError: true };
     let args: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(call.function.arguments || '{}');

@@ -7,7 +7,7 @@ import { tokenFor, v1Url } from './llm';
 import { DEFAULT_KEEP, type KeepPolicy } from './sessions';
 import { isAbortError } from './types';
 import type { ContextLimit } from './policy/limit';
-import { effectiveEditMode, isEditMode, type EditMode, type EditPolicy } from './policy/edit';
+import { EDIT_MODES, effectiveEditMode, isEditMode, type EditMode, type EditPolicy } from './policy/edit';
 
 /** 로컬 설정. IDE 설정 화면에 나오는 항목과 같다. */
 export interface Settings {
@@ -280,6 +280,43 @@ const REMOTE_KEYS = [
   'sessionKeepDays',
 ] as const satisfies readonly SettingKey[];
 
+/** 원격 설정에서 읽는 키 전부. 규격 문서(docs/server-spec.md)의 표·스키마와 같은지 시험이 본다. 나머지 키는 무시한다. */
+export const REMOTE_CONFIG_KEYS = [
+  ...REMOTE_KEYS,
+  'editMode',
+  'maxEditMode',
+  'disabledTools',
+  'allowedTools',
+  'harness',
+  'harnessVersion',
+] as const;
+
+type RemoteKey = (typeof REMOTE_CONFIG_KEYS)[number];
+
+/**
+ * 원격 설정 값 하나가 규격(docs/remote-config.schema.json)에 맞는지. 맞으면 undefined, 아니면 무엇이 틀렸는지.
+ * 틀린 값을 버리고 로컬 값을 쓰면 정책보다 넓게 열릴 수 있어(예: 글 하나로 준 allowedTools → 모든 툴),
+ * 하나라도 틀리면 대화를 시작하지 않는다.
+ */
+export function remoteValueProblem(key: RemoteKey, v: unknown): string | undefined {
+  switch (key) {
+    case 'allowedTools':
+    case 'disabledTools':
+    case 'blockedPaths':
+      return Array.isArray(v) && v.every(isText) ? undefined : '빈 글이 없는 글 목록이어야 함';
+    case 'editMode':
+    case 'maxEditMode':
+      return isEditMode(v) ? undefined : `${EDIT_MODES.join(', ')} 가운데 하나여야 함`;
+    case 'model':
+    case 'sessionHeader':
+    case 'harness':
+    case 'harnessVersion':
+      return typeof v === 'string' ? undefined : '글이어야 함';
+    default:
+      return (COUNT_KEYS.has(key) ? isCount(v) : isPositive(v)) ? undefined : COUNT_KEYS.has(key) ? '0 이상 정수여야 함' : '양수여야 함';
+  }
+}
+
 /**
  * 대화를 시작할 때 설정을 정한다. 로컬 설정을 기본값으로 두고, 원격 설정(configUrl)이 준 값이 있으면 그 값을 쓴다.
  * 원격 설정 주소가 있는데 받지 못하면 시작하지 않는다(할 수 있는 일을 원격 설정이 정하므로, 못 받은 채로 다 열고 가지 않는다).
@@ -313,6 +350,16 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
   }
   if (remoteOk) {
     const r = remote as Record<string, unknown>;
+    const problems = REMOTE_CONFIG_KEYS.flatMap((key) => {
+      const p = key in r ? remoteValueProblem(key, r[key]) : undefined;
+      return p ? [`${key}(${p})`] : [];
+    });
+    if (problems.length) {
+      opts.log?.(`원격 설정 값이 규격에 맞지 않음: ${problems.join(', ')}`);
+      throw new Error(
+        `원격 설정(${endpoints.configUrl})의 값이 규격에 맞지 않아 시작하지 않습니다: ${problems.join(', ')}. 틀린 값을 버리고 이어 가면 정책보다 넓게 열릴 수 있기 때문입니다. 원격 설정 서버를 고쳐야 합니다.`,
+      );
+    }
     for (const key of REMOTE_KEYS) {
       const v = checkValue(key, r[key]);
       // 빈 글(모델·헤더)은 "주지 않음"으로 본다.

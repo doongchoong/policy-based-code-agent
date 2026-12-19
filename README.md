@@ -9,9 +9,9 @@ LLM은 OpenAI 호환 API면 어디든 붙습니다. 원격 설정·스킬·MCP�
 ### 정책 기반이란
 
 - **할 수 있는 일은 정책이 정합니다.** 모델에게 줄 툴(`allowedTools`·`disabledTools`), 막을 경로(`blockedPaths`), 지침(하네스), 반복·크기 상한이 정책입니다.
-- **정책은 원격 설정에서 받습니다**(`codeAgent.configUrl`). 주소가 있는데 받지 못하면 시작하지 않습니다. 주소가 비어 있으면 로컬 설정이 곧 정책이고, 기본값은 모든 기능입니다.
+- **정책은 원격 설정에서 받습니다**(`codeAgent.configUrl`). 주소가 있는데 받지 못하거나 값이 규격에 맞지 않으면 시작하지 않습니다. 주소가 비어 있으면 로컬 설정이 곧 정책이고, 기본값은 모든 기능입니다.
 - **정책 밖의 툴은 모델이 모릅니다.** 툴 목록·설명·결과 어디에도 이름이 남지 않으므로 쓰자고 제안하지도 않습니다.
-- **실제로 막는 곳은 서버입니다.** 확장은 공개 소스라 고쳐 쓸 수 있으므로, 모든 모델 요청이 지나가는 LLM 프록시가 정책 밖 요청을 403으로 막습니다(아래 "서버 쪽 검사").
+- **실제로 막는 곳은 서버입니다.** 확장은 공개 소스라 고쳐 쓸 수 있으므로, 모든 모델 요청이 지나가는 LLM 프록시가 정책 밖 요청을 403으로 막습니다([서버 규격](docs/server-spec.md)).
 - **바꾸는 일을 어디까지 맡길지도 정책이 정합니다.** 작업 모드(제안만·검토·자동)로 반영·저장 범위를 고르고, 정책이 상한을 둡니다. 기본(검토)은 수정을 저장 전 상태로 반영하고 저장은 개발자가 합니다. 삭제·이름 바꾸기는 어느 모드에서나 제안으로만 쌓아 개발자가 적용합니다.
 
 ## 빠르게 돌려 보기 (실제 LLM 없이)
@@ -21,7 +21,7 @@ npm install
 npm run mock          # 모의 서버: http://127.0.0.1:4000
 ```
 
-VS Code로 이 폴더를 열고 F5 실행 구성에서 **확장 실행 (모의 서버)**를 고르면 `sample-mock.code-workspace`가 열린 새 창이 뜹니다. 이 워크스페이스는 LLM·원격 설정·스킬·MCP 주소를 모두 모의 서버로 둡니다.
+VS Code로 이 폴더를 열고 F5 실행 구성 목록에서 **확장 실행 (모의 서버)** 항목을 고르면 `sample-mock.code-workspace`가 열린 새 창이 뜹니다. 이 워크스페이스는 LLM·원격 설정·스킬·MCP 주소를 모두 모의 서버로 둡니다.
 왼쪽 활동 표시줄의 **정책 기반 코드 에이전트** 아이콘을 눌러 아래처럼 보내 보세요.
 오른쪽 사이드바의 Copilot 채팅은 VS Code에 들어 있는 기본 기능이고 이 확장과는 관계가 없습니다.
 아이콘이 안 보이면 보기를 끌어서 다른 곳(예: 터미널 탭 안)으로 옮긴 경우입니다. 그 보기의 제목줄을 오른쪽 클릭 → **위치 재설정**으로 되돌립니다.
@@ -43,7 +43,7 @@ UPSTREAM=https://opencode.ai/inference/go/openai npm run mock   # 모델 이름�
 
 OpenCode Go의 OpenAI 호환 엔드포인트(`/openai/v1/chat/completions`)에 바로 붙여 실제 모델로 시험할 수 있습니다.
 
-1. 실행 구성에서 **확장 실행 (OpenCode Go)**를 고르고 **디버깅 없이 실행(⌃F5)**합니다. `sample-go.code-workspace`가 열리고 아래 설정이 들어갑니다.
+1. 실행 구성 목록에서 **확장 실행 (OpenCode Go)** 항목을 고르고 **디버깅 없이 실행** (⌃F5)으로 띄웁니다. `sample-go.code-workspace`가 열리고 아래 설정이 들어갑니다.
    F5(디버깅)로 띄우면 외부 서버 요청이 멈출 수 있습니다. 아래 "응답이 없을 때"를 보세요.
    ```json
    "codeAgent.llmUrl": "https://opencode.ai/inference/go/openai",
@@ -88,7 +88,7 @@ npm run test:live
 | --- | --- | --- |
 | `codeAgent.llmUrl` | (빈 값) | **LLM API**(OpenAI 호환). 이 아래의 `/v1/chat/completions`, `/v1/models`를 부름. 주소가 `/v1`로 끝나도 됨. 비어 있으면 패널이 이 설정을 여는 버튼과 함께 안내하고 요청하지 않음 |
 | `codeAgent.model` | (빈 값) | 원격 설정이 모델을 주면 그 값, 둘 다 없으면 `/v1/models`의 첫 모델 |
-| `codeAgent.configUrl` | (빈 값) | **원격 설정**. 대화를 시작할 때 GET해 받은 값(할 수 있는 일 목록 포함)이 로컬 설정보다 우선. 비어 있으면 로컬 설정만(모든 기능). 주소가 있는데 받지 못하면 시작하지 않음 |
+| `codeAgent.configUrl` | (빈 값) | **원격 설정**. 대화를 시작할 때 GET해 받은 값(할 수 있는 일 목록 포함)이 로컬 설정보다 우선. 비어 있으면 로컬 설정만(모든 기능). 주소가 있는데 받지 못하거나 값이 규격에 맞지 않으면 시작하지 않음 |
 | `codeAgent.skillsUrl` | (빈 값) | **스킬 API**. 비어 있으면 스킬 없음 |
 | `codeAgent.mcpUrl` | (빈 값) | **MCP 서버**(Streamable HTTP). 비어 있으면 MCP 툴 없음 |
 | `codeAgent.sessionHeader` | (빈 값) | 대화 ID를 실어 보낼 헤더 이름. 서버 로그·프롬프트 캐시용. OpenCode Go는 `x-opencode-session` |
@@ -114,63 +114,20 @@ npm run test:live
 토큰은 **LLM API와 같은 출처(스킴·호스트·포트)인 주소에만** 보냅니다. 원격 설정·스킬·MCP를 다른 서버로 두면 그쪽에는 토큰 없이 요청하므로, LLM 토큰이 다른 서버로 새지 않습니다.
 LiteLLM 같은 OpenAI 호환 게이트웨이나 vLLM 서버에 바로 붙일 수 있습니다. 모델 서버는 tool calling을 지원해야 합니다(vLLM은 `--enable-auto-tool-choice`와 `--tool-call-parser`).
 
-### 원격 설정(`codeAgent.configUrl`) 응답 형식
+### 서버 붙이기
 
-대화를 시작할 때 한 번 GET합니다. 받은 값이 로컬 설정보다 우선하고, 없는 키는 로컬 설정을 씁니다. `disabledTools`만은 덮지 않고 로컬 목록과 **합칩니다**(원격 설정이 끈 툴은 로컬에서 다시 켤 수 없음).
+서버를 붙이지 않으면 모든 기능이 열립니다. 아래 서버를 규격대로 세우고 주소를 넣으면, 그때부터 에이전트가 할 수 있는 일을 서버가 정하고, 그 밖의 요청은 서버가 막습니다. 규격 전체는 [서버 규격(docs/server-spec.md)](docs/server-spec.md)에 있습니다.
 
-**주소가 있는데 받지 못하면 대화를 시작하지 않습니다.** 할 수 있는 일을 원격 설정이 정하므로, 못 받은 채로 모든 기능을 열고 가지 않습니다. 주소가 비어 있으면 원격 설정 없이 로컬 설정만 따르고, 기본값은 모든 기능입니다.
+| 서버 | 설정 | 하는 일 |
+| --- | --- | --- |
+| LLM 프록시 | `codeAgent.llmUrl` | 모든 모델 요청이 지납니다. 정책 밖 툴이 보이면 403으로 막습니다 |
+| 원격 설정 | `codeAgent.configUrl` | 대화를 시작할 때 정책(할 수 있는 일, 작업 모드 상한, 막을 경로, 하네스)을 내려 줍니다. 받지 못하거나 값이 규격에 맞지 않으면 대화를 시작하지 않습니다 |
+| 스킬 API | `codeAgent.skillsUrl` | 작업 지침(SKILL.md)을 내려 줍니다. 모델이 `load_skill`로 읽습니다 |
+| MCP 서버 | `codeAgent.mcpUrl` | 서버에서 도는 읽기 전용 조회 툴을 더합니다 |
 
-```json
-{
-  "model": "qwen3-coder",
-  "allowedTools": ["read_file", "glob", "grep", "plan_edits", "edit_file", "write_file", "get_problems", "todo_write", "load_skill", "io_search_service"],
-  "blockedPaths": ["**/.git/**", "**/.env", "**/*.pem"],
-  "disabledTools": ["delete_file", "rename_file"],
-  "maxIterations": 25,
-  "maxToolResultChars": 20000,
-  "requestTimeoutSec": 120,
-  "checkoutTimeoutSec": 600,
-  "sessionHeader": "x-session-id",
-  "newChatSuggestTokens": 60000,
-  "contextTrimTokens": 40000,
-  "sessionKeepCount": 50,
-  "sessionKeepDays": 30,
-  "maxEditMode": "review",
-  "harnessVersion": "2026.12",
-  "harness": "(선택) 하네스 전문. 없으면 확장에 내장된 하네스를 씀"
-}
-```
-
-`harness`를 주면 내장 하네스 대신 그 글이 시스템 프롬프트 맨 앞에 들어갑니다(뒤에 작업 폴더, `AGENTS.md`, 스킬 목록, 대화 압축 규칙이 그대로 붙음). 시스템 프롬프트는 모든 요청에 함께 가고, 대화 내내 바뀌지 않습니다.
-
-- `allowedTools`: **할 수 있는 일 목록**. 툴 이름(로컬 툴, `load_skill`, MCP 툴 모두)이고, 있으면 이 목록에 있는 툴만 모델에게 줍니다. 빈 목록이면 툴 없이 대화만 합니다. 없으면 모든 툴입니다. 서버에 MCP 툴을 새로 만들었으면 여기에도 이름을 넣어야 쓰입니다.
-- 목록은 새 대화를 시작할 때 다시 받습니다. 대화 중에는 툴 목록을 바꾸지 않습니다(서버 앞부분 캐시와 모델 혼란 때문).
-- `maxEditMode`: 작업 모드의 **상한**(`suggest` < `review` < `auto`). 개발자가 더 높은 모드를 골라도 이 모드로 동작합니다. `editMode`를 주면 그 모드로 **고정**합니다(개발자가 바꿀 수 없음). 둘 다 없으면 개발자가 고른 모드를 씁니다.
-
-### 서버 쪽 검사 (LLM 프록시)
-
-확장의 허용 목록은 **협조하는 확장**에만 통합니다. 확장은 공개 소스라 고쳐 쓸 수 있고, 설정을 바꿔 원격 설정을 빼 버릴 수도 있습니다. 실제로 막는 곳은 모든 모델 요청이 지나가는 LLM 프록시(`llmUrl`)여야 합니다. 프록시가 할 일은 다음과 같습니다.
-
-- 요청의 `tools`에 할 수 있는 일 목록 밖의 이름이 있으면 막습니다.
-- `messages` 안 assistant 메시지의 `tool_calls`에 목록 밖 이름이 있어도 막습니다. 목록 밖 툴을 몰래 실행하고 결과를 돌려보내는 것까지 막기 위해서입니다.
-- 막을 때는 HTTP 403에 OpenAI 형식 오류를 돌려줍니다. `type`이 `"policy"`이면 확장이 사유(`message`)와 함께 "새 대화 시작" 버튼을 보여 줍니다(권한이 대화 중에 바뀐 경우를 위해).
-
-```json
-{ "error": { "type": "policy", "code": "tool_not_allowed", "message": "허용되지 않은 툴입니다: delete_file", "tools": ["delete_file"] } }
-```
-
-- 사람이 직접 파일을 지우거나 명령을 실행하는 것은 원래 할 수 있는 일이라 막을 대상이 아닙니다. 막는 대상은 모델이 스스로 하는 일이고, 그건 모두 프록시를 지납니다.
-- `npm run mock`의 모의 서버가 이 검사를 흉내 냅니다(목록에 삭제·이름 바꾸기는 없음).
-
-### 스킬과 MCP 툴
-
-`codeAgent.skillsUrl`이나 `codeAgent.mcpUrl`에 주소가 있으면, 새 대화의 첫 질문 때 원격 설정에 이어 둘을 동시에 받습니다. 받은 목록은 그 대화 내내 바꾸지 않습니다(서버 앞부분 캐시와 모델 혼란 때문).
-
-- **스킬** `GET {skillsUrl}` → `{ version, skills: [{ name, description }] }`. 시스템 프롬프트에는 이름과 설명만 넣고, 모델이 `load_skill(name)`을 부르면 `GET {skillsUrl}/{name}`(SKILL.md 본문, 글 또는 `{ content }`)을 받아 툴 결과로 줍니다. 한 대화에서 같은 스킬은 한 번만 받습니다. 이름은 Agent Skills 규칙(소문자·숫자·하이픈)만 받습니다. 스킬에 딸린 스크립트는 내려받거나 실행하지 않습니다.
-- **MCP** `POST {mcpUrl}` (MCP 2026-07-28, 무상태). `initialize` 없이 요청마다 `MCP-Protocol-Version` 헤더와 `params._meta`에 버전을 싣습니다. `tools/list`(쪽 나눔 이어 받기)로 받은 툴을 로컬 툴 뒤에 붙이고, 모델이 부르면 `tools/call`로 넘깁니다. 로컬 툴과 이름이 겹치거나 함수 이름 규격에 맞지 않는 툴은 빼고 로그에 남깁니다. 응답은 JSON·SSE 둘 다 받습니다.
-- 세션 헤더는 LLM 요청과 같은 것을 보내고, 토큰은 위 규칙대로 LLM API와 같은 출처일 때만 보냅니다.
-- 받지 못하면 알리고 그것 없이 진행합니다(스킬 없이, 또는 로컬 툴만으로).
-- `npm run mock`의 모의 서버가 지어낸 예시 스킬 3개와 MCP 툴 2개(`io_search_service`, `io_get_service_io`)를 제공합니다.
+- 확장 안의 정책은 협조하는 확장에만 통합니다. 실제로 막는 곳은 LLM 프록시입니다(규격 6장).
+- 원격 설정 응답은 [스키마](docs/remote-config.schema.json)로 검사할 수 있습니다. 값 하나라도 스키마에 맞지 않으면 확장은 대화를 시작하지 않으니, 서버에서 먼저 검사하세요.
+- `npm run mock`의 모의 서버가 네 서버를 모두 흉내 내는 본보기입니다.
 
 ## 동작
 
