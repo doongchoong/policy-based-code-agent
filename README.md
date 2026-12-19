@@ -353,9 +353,23 @@ export class SsoTokenSource implements HostTokenSource {
 
 ## 구조
 
+기능이 늘어도 같은 모양으로 나누려고 네 가지 규칙을 지킵니다. 규칙 대부분은 시험(`test/structure.test.ts`)이 지키게 합니다.
+
+- **판단과 실행을 나눈다.** "무엇을 할지"는 `core/policy/`의 순수 함수(결정 표·상태 기계)가 정하고, 파일·편집기·네트워크를 만지는 쪽은 그 결과를 실행만 합니다. 예: 작업 모드와 쓰기 권한으로 고치기·체크아웃·제안을 고르는 `decideEdit`, 변경 세트 항목의 전이(`agentProposed`, `developerApplied` …). 판단은 표 그대로 단위 시험합니다.
+- **상태마다 주인이 하나다.** 지금 대화·세션·답변 중 잠금은 `ChatState`, 대화 크기와 세션 한도는 대화마다 `UsageMeter`, 변경 세트 항목은 `ChangeSet`이 갖습니다. 변경 세트 항목은 읽기 전용 값이라 전이 함수가 준 새 값으로만 바뀝니다.
+- **패널 메시지마다 처리하는 곳이 하나다.** 기능 모듈이 자기 메시지를 `MessageRouter`에 등록하고, 겹치면 등록할 때 오류가 납니다. 처리하는 메시지 목록은 규격 문서의 표와 같은지 통합 시험이 봅니다.
+- **기능 하나 = 모듈 하나 + 등록 한 줄.** `vsc/chat/`의 기능은 서로 타입으로만 알고, 만들고 잇는 일은 `chatView.ts`만 합니다. `core`는 IDE를 모릅니다(이클립스도 같은 `core`와 `media`를 씁니다).
+
 ```
 src/
   core/            vscode에 의존하지 않는 로직 (단위 테스트 대상)
+    policy/        판단만 하는 순수 함수(파일·네트워크를 쓰지 않음)
+      edit.ts      작업 모드 정의·정책 씌우기, 고치기·새 파일·저장·체크아웃 기다리기 결정 표
+      limit.ts     세션 한도 판단(막기, 정리·새 대화 권유 기준)
+      changeMachine.ts  변경 세트 항목의 상태(반영한 수정·수정 제안·삭제/이름 바꾸기)와 전이 함수
+    usageMeter.ts  대화 크기와 세션 한도(저장한 한도 → 지금 한도), 정리·권유 시점
+    turnLock.ts    답변 중 잠금(질문 하나씩, 멈추기, 끝나기 기다리기)
+    messageRouter.ts  패널 메시지 이름 → 처리(메시지마다 한 곳)
     agent.ts       에이전트 루프
     llm.ts         OpenAI 호환 스트리밍 클라이언트, rate limit 헤더, 429 재시도
     sse.ts         SSE 파서, tool_calls 조각 모으기
@@ -381,7 +395,24 @@ src/
     checkpoints.ts 질문 전으로 되돌리기용 기록(질문마다 처음 손대기 전 상태)
     auth.ts        TokenSource(인증 방식을 갈아끼우는 자리)
   vsc/             VS Code 연동
-    chatView.ts    사이드바 채팅 패널, 세션 관리
+    chatView.ts    사이드바 채팅 패널: 기능을 만들어 잇고, 다시 그리기·대화 바꾸기 순서만 정함
+    chat/          패널 기능(기능마다 모듈 하나, 자기 메시지만 등록)
+      state.ts     ChatState(지금 대화·세션·답변 중 잠금), 대화·세션 모양
+      panelPort.ts 패널로 보내기(대화 기록에 남기기), 웹뷰 HTML과 패널 스크립트 목록
+      turnRunner.ts  질문 하나: 확인 → 시작 → 준비 → 실행 → 마무리
+      sessionFactory.ts  대화의 첫 질문 때 설정·툴·시스템 프롬프트로 세션 만들기
+      modelRequest.ts  모델 요청(한도 확인, 토큰, 401 다시 시도, 실행 기록)
+      conversations.ts 대화 저장·목록·열기·지우기
+      rewindFlow.ts    질문 전으로 되돌리기
+      runLogView.ts    실행 기록 탭
+      changesView.ts   변경 세트 목록(비교·열기·적용·버리기)
+      checkoutView.ts  체크아웃 요청과 답
+      editModeView.ts  작업 모드 칩·알림
+      panelSettings.ts 이름·그림, 대화 압축 스위치, 설정·토큰 열기, 연결 확인
+      contextChip.ts   "현재 파일" 칩과 경로 검사기
+      fileAttach.ts    @첨부 찾기·거르기·읽기
+      externalActions.ts  답변 속 링크·파일 열기, 복사
+      usageView.ts     컨텍스트 사용량 표시
     tools.ts       로컬 파일 툴 8개(읽기·찾기·고치기·삭제/이름 바꾸기 제안)
     problems.ts    get_problems(VS Code 진단 읽기)
     codeNav.ts     CodeNavigator의 VS Code 구현(언어 지원 제공자에게 묻기)
@@ -393,7 +424,10 @@ src/
     config.ts      VS Code 설정(codeAgent.*)을 읽어 core 설정으로 넘김
   extension.ts
 media/             패널 화면. IDE 공용 (이클립스도 같은 파일을 씀)
-  chat.js          화면 만들기, 호스트 메시지 처리
+  chat.js          화면 만들기, 호스트 메시지 처리(아래 조각을 만들어 씀)
+  panel-kit.js     공용 조각: 호스트 연결, 아이콘·답변 머리 그림, DOM 도우미
+  diff-view.js     수정 내용(diff) 카드
+  run-log.js       실행 기록 탭
   markdown.js      답변 마크다운 → DOM
   highlight.js     코드 색, 언어 추정
   chat.css         --ca-* 테마 토큰
@@ -409,7 +443,7 @@ scripts/
 ## 테스트와 패키징
 
 ```bash
-npm test               # 단위 테스트 (경로 검사, SSE, 스트리밍 클라이언트, 에이전트 루프, 마크다운, diff, 코드 색·언어 추정, 현재 파일 정보, 대화 압축, 대화 목록 저장소, 실행 기록, MCP·스킬, 설정, 문제 목록·할 일·첨부·긴 대화 정리, 코드 탐색·편집기에 열기·하위 에이전트·되돌리기·인증)
+npm test               # 단위 테스트 (경로 검사, SSE, 스트리밍 클라이언트, 에이전트 루프, 마크다운, diff, 코드 색·언어 추정, 현재 파일 정보, 대화 압축, 대화 목록 저장소, 실행 기록, MCP·스킬, 설정, 문제 목록·할 일·첨부·긴 대화 정리, 코드 탐색·편집기에 열기·하위 에이전트·되돌리기·인증, 구조 규칙·결정 표·상태 기계, 패널 스크립트를 가짜 DOM에 싣기)
 npm run test:vscode    # 설치된 VS Code를 띄워 툴·체크아웃·변경 세트 흐름을 각본 서버로 검사 (창이 잠깐 뜸)
 npm run test:live      # 실제 LLM 서버로 끝까지 돌려 봄 (환경 변수는 위 "OpenCode Go 모델로 돌려 보기" 참고)
 npm run package        # policy-based-code-agent-0.1.0.vsix 생성
