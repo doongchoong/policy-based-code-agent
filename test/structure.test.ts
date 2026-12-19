@@ -252,3 +252,37 @@ test('변경 항목 상태 기계: 저장 상태·자동 저장·화면 모양·
   assert.equal(CM.rewindSkip(a, a, false), undefined);
   assert.equal(CM.rewindSkip(undefined, undefined, false), undefined);
 });
+
+import * as nodeFs from 'node:fs';
+import * as nodePath from 'node:path';
+
+/** 저장소 기준 폴더 아래 .ts 파일(하위 폴더 포함) */
+function tsFiles(dir: string): string[] {
+  const root = nodePath.join(__dirname, '..', '..', dir);
+  return nodeFs.readdirSync(root, { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts')).map((f) => nodePath.join(root, f));
+}
+const importsOf = (file: string) => [...nodeFs.readFileSync(file, 'utf8').matchAll(/from '([^']+)'/g)].map((m) => m[1]);
+
+test('구조 규칙: core는 IDE에 의존하지 않는다(이클립스 등 다른 IDE도 같은 core를 쓴다)', () => {
+  for (const f of tsFiles('src/core')) {
+    assert.ok(!importsOf(f).some((i) => i === 'vscode' || i.includes('/vsc/')), f);
+  }
+});
+
+test('구조 규칙: 판단(core/policy)은 실행하지 않는다(파일·네트워크·프로세스를 쓰지 않는 순수 함수)', () => {
+  for (const f of tsFiles('src/core/policy')) {
+    assert.ok(!importsOf(f).some((i) => i.startsWith('node:') || i === 'fs' || i === 'child_process'), f);
+  }
+});
+
+test('구조 규칙: 패널 기능(vsc/chat)은 조립하는 곳(chatView)을 모르고, 기능끼리는 타입으로만 안다', () => {
+  for (const f of tsFiles('src/vsc/chat')) {
+    const src = nodeFs.readFileSync(f, 'utf8');
+    assert.doesNotMatch(src, /from '\.\.\/chatView'/, f);
+    // 다른 기능의 클래스를 직접 만들지 않는다(만들고 잇는 것은 chatView만). state·panelPort·modelRequest 같은 공용 조각은 예외.
+    for (const m of src.matchAll(/^import \{([^}]+)\} from '\.\/(\w+)'/gm)) {
+      if (['state', 'panelPort', 'modelRequest', 'panelSettings'].includes(m[2])) continue;
+      assert.ok(m[1].split(',').every((n) => n.trim().startsWith('type ')), `${nodePath.basename(f)}가 ${m[2]}를 값으로 가져옴`);
+    }
+  }
+});
