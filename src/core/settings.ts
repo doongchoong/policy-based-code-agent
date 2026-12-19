@@ -460,3 +460,17 @@ export class ContextLimitError extends Error {
     );
   }
 }
+
+/** 세션 한도 중 긴 대화 정리·새 대화 권유가 늦어도 동작해야 하는 비율 */
+export const TRIM_SHARE = 0.6;
+export const SUGGEST_SHARE = 0.8;
+
+/**
+ * 세션 한도가 있으면 긴 대화 정리(trim)·새 대화 권유(suggest) 기준을 한도 안으로 낮춘다.
+ * 정책이 한도를 작게 잡아도 두 기능이 한도에 막히기 전에 먼저 동작하게 하려는 것이다. 0(끔)은 그대로 둔다.
+ */
+export function thresholdsWithin(limit: number, trim: number, suggest: number): { trim: number; suggest: number } {
+  if (!(limit > 0)) return { trim, suggest };
+  const cap = (v: number, share: number) => (v > 0 ? Math.min(v, Math.max(1, Math.floor(limit * share))) : 0);
+  return { trim: cap(trim, TRIM_SHARE), suggest: cap(suggest, SUGGEST_SHARE) };
+}

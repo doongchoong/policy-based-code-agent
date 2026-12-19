@@ -1102,10 +1102,11 @@
   }
 
   // ───────────── 변경 세트 ─────────────
-  /** @param {{status: string, isNew: boolean, suggested?: boolean, saved?: boolean}} c */
+  /** @param {{status: string, isNew: boolean, suggested?: boolean, saved?: boolean, discarded?: boolean}} c */
   function editLabel(c) {
     if (c.status === 'conflict') return '충돌';
     if (c.status === 'pending') return c.isNew ? '새 파일 제안' : c.suggested ? '제안' : '체크아웃 대기';
+    if (c.discarded) return '버려짐';
     if (c.isNew) return c.saved ? '새 파일' : '새 파일 · 저장 전';
     return c.saved ? '저장함' : '저장 전';
   }
@@ -1126,7 +1127,7 @@
   });
   applyAllBtn.addEventListener('click', () => host.post({ type: 'applyAll' }));
 
-  /** @param {{rel: string, status: 'applied'|'pending'|'conflict', isNew: boolean, kind?: 'edit'|'delete'|'rename', to?: string, suggested?: boolean, saved?: boolean}[]} items */
+  /** @param {{rel: string, status: 'applied'|'pending'|'conflict', isNew: boolean, kind?: 'edit'|'delete'|'rename', to?: string, suggested?: boolean, saved?: boolean, discarded?: boolean}[]} items */
   function renderChanges(items) {
     changeList.replaceChildren();
     changes.hidden = items.length === 0;
@@ -1141,6 +1142,10 @@
       name.addEventListener('click', () => host.post({ type: 'open', rel: c.rel }));
       const label = kind === 'edit' ? editLabel(c) : OP_LABEL[kind][c.status];
       const badge = el('span', `ca-badge${kind !== 'edit' && c.status === 'pending' ? ' ca-badge-warn' : ''}${kind === 'edit' && c.saved ? ' ca-badge-ok' : ''}`, label);
+      if (kind === 'edit' && c.discarded) {
+        badge.classList.add('ca-badge-warn');
+        badge.title = '에이전트의 수정을 저장하지 않고 닫았거나 되돌려서 파일에 반영되지 않았습니다';
+      }
       const actions = el('span', 'ca-change-actions');
       // 적용 전 이름 바꾸기는 내용이 같아 비교할 것이 없다(이름을 누르면 열림).
       if (!(kind === 'rename' && c.status !== 'applied')) {
@@ -1282,7 +1287,7 @@
     review: { name: '검토', icon: 'pencil', desc: '편집기에 반영하고 저장은 직접 합니다. 읽기 전용 파일은 체크아웃한 뒤 계속을 누릅니다.' },
     auto: { name: '자동', icon: 'bolt', desc: '편집기에 반영하고 바로 저장합니다. 체크아웃하면 알아채고 이어 갑니다.' },
   };
-  /** @type {{mode: string, chosen: string, forced?: string, max?: string} | null} */
+  /** @type {{mode: string, chosen: string, forced?: string, max?: string, editable?: boolean} | null} */
   let editMode = null;
 
   /** 정책이 허용하는 모드인지 */
@@ -1296,7 +1301,9 @@
     if (!editMode) return;
     const info = /** @type {any} */ (EDIT_MODE_INFO)[editMode.mode] ?? EDIT_MODE_INFO.review;
     const locked = !!editMode.forced;
-    modeBtn.hidden = false;
+    // 정책이 파일 고치기를 허용하지 않으면 모드가 의미 없으니 숨긴다.
+    modeBtn.hidden = editMode.editable === false;
+    if (modeBtn.hidden) return closeModeMenu();
     modeBtn.className = `ca-mode ca-mode-${editMode.mode}`;
     modeBtn.replaceChildren(icon(locked ? 'lock' : info.icon), el('span', 'ca-mode-label', info.name));
     let title = `작업 모드: ${info.name}. ${info.desc}`;
@@ -2288,7 +2295,13 @@
         break;
       case 'editMode':
         if (typeof m.mode === 'string' && Object.hasOwn(EDIT_MODE_INFO, m.mode)) {
-          editMode = { mode: m.mode, chosen: typeof m.chosen === 'string' ? m.chosen : m.mode, ...(m.forced ? { forced: m.forced } : {}), ...(m.max ? { max: m.max } : {}) };
+          editMode = {
+            mode: m.mode,
+            chosen: typeof m.chosen === 'string' ? m.chosen : m.mode,
+            ...(m.forced ? { forced: m.forced } : {}),
+            ...(m.max ? { max: m.max } : {}),
+            ...(m.editable === false ? { editable: false } : {}),
+          };
           renderEditMode();
         }
         break;

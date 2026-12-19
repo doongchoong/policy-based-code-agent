@@ -18,6 +18,7 @@ import {
   AGENT_AVATARS,
   EDIT_MODES,
   effectiveEditMode,
+  thresholdsWithin,
   SETTING_KEYS,
   SettingsError,
 } from '../src/core/settings';
@@ -304,6 +305,15 @@ describe('resolveConfig', () => {
     assert.deepEqual([c.editMode, c.editPolicy], ['auto', undefined]);
     const none = await resolveConfig({ llmUrl: llm, model: 'm' }, 't');
     assert.equal(none.editMode, 'review', '기본값은 검토');
+  });
+
+  it('세션 한도가 작으면 긴 대화 정리·새 대화 권유 기준을 한도의 60%·80% 안으로 낮춘다. 끈 기준(0)은 그대로', () => {
+    assert.deepEqual(thresholdsWithin(0, 40000, 60000), { trim: 40000, suggest: 60000 }, '한도를 모르면 그대로');
+    assert.deepEqual(thresholdsWithin(1_000_000, 40000, 60000), { trim: 40000, suggest: 60000 }, '한도가 크면 그대로');
+    assert.deepEqual(thresholdsWithin(32000, 40000, 60000), { trim: 19200, suggest: 25600 });
+    assert.deepEqual(thresholdsWithin(50000, 40000, 60000), { trim: 30000, suggest: 40000 });
+    assert.deepEqual(thresholdsWithin(32000, 0, 0), { trim: 0, suggest: 0 }, '끈 기능은 켜지 않는다');
+    assert.deepEqual(thresholdsWithin(32000, 10000, 20000), { trim: 10000, suggest: 20000 }, '이미 작으면 그대로');
   });
 
   it('세션 한도에 닿았는지: 한도를 모르면(0) 막지 않는다', () => {

@@ -24,6 +24,11 @@ export interface SessionRecord {
   history: ChatMessage[];
   /** 대화 압축으로 요약한 턴이 기록에 있는지 */
   summarized: boolean;
+  /** 마지막 대화 크기(토큰). 다시 열 때 사용량을 바로 보여 주고, 세션 한도를 넘은 대화면 보내지 않는 데 쓴다 */
+  contextTokens?: number;
+  /** 저장할 때의 세션 한도(토큰)와 출처. 다시 열면 질문하기 전에도 %를 보여 주고 한도를 넘었는지 미리 본다 */
+  contextWindow?: number;
+  contextSource?: 'policy' | 'setting' | 'model';
   /** 화면 기록 */
   transcript: TranscriptItem[];
 }

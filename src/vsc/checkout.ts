@@ -19,6 +19,8 @@ const SUGGEST = '제안으로만 받기';
  * 패널 카드와 알림 중 먼저 누른 쪽을 따른다. 체크아웃은 서버에 잠금을 거는 일이라 확장이 대신하지 않는다.
  * 모달 대화상자는 쓰지 않는다. 형상관리 도구가 VS Code 확장이면 모달이 그 화면을 막기 때문이다.
  * ready를 주면(자동 모드) 주기적으로 확인해, 체크아웃이 끝나면 버튼을 누르지 않아도 이어 간다.
+ * 이때 알림은 진행 표시 알림으로 띄운다. 보통 알림은 코드로 닫을 수 없지만 진행 표시 알림은 일이 끝나면 저절로 닫힌다
+ * (알아채고 이어 가면 알림이 남지 않는다). "계속" 버튼은 필요 없고, 취소가 "제안으로만 받기"다.
  */
 export class CheckoutPrompter {
   private readonly pending = new Map<string, (answer: 'continue' | 'suggest') => void>();
@@ -34,10 +36,13 @@ export class CheckoutPrompter {
     const id = `checkout-${++this.seq}`;
     return new Promise<CheckoutAnswer>((resolve, reject) => {
       let settled = false;
+      /** 진행 표시 알림(자동 모드)을 닫는다 */
+      let closeNote: (() => void) | undefined;
       const cleanup = () => {
         settled = true;
         clearTimeout(timer);
         clearInterval(poll);
+        closeNote?.();
         signal.removeEventListener('abort', onAbort);
         this.pending.delete(id);
       };
@@ -61,12 +66,24 @@ export class CheckoutPrompter {
       this.ui.show(id, paths, retry, !!ready);
       const list = paths.length <= 3 ? paths.join(', ') : `${paths.slice(0, 3).join(', ')} 외 ${paths.length - 3}개`;
       const head = retry ? '아직 읽기 전용인 파일이 있습니다' : '읽기 전용 파일을 고치려 합니다';
+      if (ready) {
+        void vscode.window.withProgress(
+          {
+            location: vscode.ProgressLocation.Notification,
+            title: `${head}: ${list}. 형상관리에서 체크아웃하면 알아채고 바로 이어 갑니다. 취소하면 제안으로만 받습니다.`,
+            cancellable: true,
+          },
+          (_progress, cancel) =>
+            new Promise<void>((done) => {
+              if (settled) return done();
+              closeNote = done;
+              cancel.onCancellationRequested(() => finish('suggest'));
+            }),
+        );
+        return;
+      }
       void vscode.window
-        .showWarningMessage(
-          `${head}: ${list}. ${ready ? '형상관리에서 체크아웃하면 알아채고 바로 이어 갑니다.' : '형상관리에서 체크아웃한 뒤 계속하세요.'}`,
-          CONTINUE,
-          SUGGEST,
-        )
+        .showWarningMessage(`${head}: ${list}. 형상관리에서 체크아웃한 뒤 계속하세요.`, CONTINUE, SUGGEST)
         .then((choice) => {
           if (choice === CONTINUE) finish('continue');
           else if (choice === SUGGEST) finish('suggest');

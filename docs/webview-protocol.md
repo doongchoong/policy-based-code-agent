@@ -133,13 +133,13 @@ void post(String json) {
 | `runEvent` | `id`, `event: 기록` | 실행 기록 탭이 열린 동안 새로 쌓인 기록 하나 |
 | `runLogRequest` | `id`, `n`, `messages`, `tools`, `fresh: boolean[]` 또는 `missing` | 요청 #n에 보낸 messages·tools 그대로. `fresh[i]`는 이전 요청의 같은 자리와 다른(이번에 새로 실린) 메시지인지 |
 | `compression` | `on: boolean` | 입력창 "대화 압축" 스위치 상태. 이 메시지를 받아야 스위치가 나타남(`ready` 때와 설정이 바뀔 때 보냄) |
-| `editMode` | `mode`, `chosen`, `forced?`, `max?` | 작업 모드 칩. `mode`는 실제로 따르는 모드, `chosen`은 개발자가 고른 모드, `forced`·`max`는 정책의 고정·상한(그 밖의 모드는 목록에서 고를 수 없음). 이 메시지를 받아야 칩이 나타남(`ready`, 설정이 바뀔 때, 대화를 시작해 정책을 받았을 때 보냄) |
+| `editMode` | `mode`, `chosen`, `forced?`, `max?`, `editable?` | 작업 모드 칩. `mode`는 실제로 따르는 모드, `chosen`은 개발자가 고른 모드, `forced`·`max`는 정책의 고정·상한(그 밖의 모드는 목록에서 고를 수 없음). `editable: false`면 정책이 파일 고치기(`edit_file`·`write_file`)를 허용하지 않은 것이라 칩을 숨김. 이 메시지를 받아야 칩이 나타남(`ready`, 설정이 바뀔 때, 대화를 시작해 정책을 받았을 때 보냄) |
 | `agent` | `name: string`, `avatar: 'robot' \| 'glasses'` | 답변 머리의 이름과 그림. `name`이 빈 값이면 화면의 기본 이름("정책 기반 코드 에이전트"), 40자에서 자름. 모르는 `avatar`면 `robot`. 이미 그린 답변도 바꿈(`ready` 때와 설정이 바뀔 때 보냄) |
-| `contextUsage` | `tokens: number`, `window: number`, `source: 'policy' \| 'setting' \| 'model' \| 'none'` | 입력창 아래 "컨텍스트 N%"(원 그래프). `tokens`는 지금 대화의 크기(마지막 모델 요청의 입력 + 출력 토큰), `window`는 세션 한도(0이면 모름 → % 대신 토큰 수만), `source`는 한도의 출처(정책 > 로컬 설정 > 모델 크기, 툴팁에 표시). 한도에 닿으면 호스트는 다음 요청을 하지 않고 `error`(`action: 'newChat'`)를 보냄. 모델 응답마다 보냄. `cleared` 때 숨김. 80% 이상이면 경고색 |
+| `contextUsage` | `tokens: number`, `window: number`, `source: 'policy' \| 'setting' \| 'model' \| 'none'` | 입력창 아래 "컨텍스트 N%"(원 그래프). `tokens`는 지금 대화의 크기(마지막 모델 요청의 입력 + 출력 토큰), `window`는 세션 한도(0이면 모름 → % 대신 토큰 수만), `source`는 한도의 출처(정책 > 로컬 설정 > 모델 크기, 툴팁에 표시). 한도에 닿으면 호스트는 다음 요청을 하지 않고 `error`(`action: 'newChat'`)를 보냄. 모델 응답마다 보냄. 저장해 둔 대화를 다시 열면 마지막 크기와 저장할 때의 한도를 보냄(질문하면 지금 한도로 다시 보냄). `cleared` 때 숨김. 80% 이상이면 경고색 |
 | `memory` | `input`, `output`, `generated` | 대화 압축: 다음 턴부터 이 턴을 기억할 내용. 답변 아래 "기억할 내용"(접힘). `generated`면 "자동 요약" |
 | `suggestNewChat` | `tokens`, `compression` | 대화가 길어졌다는 카드와 새 대화 시작 버튼, 압축이 꺼져 있으면 "대화 압축 켜기" 버튼 |
 | `rateLimit` | `info: {remainingRequests?, limitRequests?, remainingTokens?}` | 머리줄 남은 한도 |
-| `changes` | `items: {rel, status: 'applied' \| 'pending' \| 'conflict', isNew, kind: 'edit' \| 'delete' \| 'rename', to?, suggested?, saved?}[]` | 변경 세트 목록. `kind`가 `delete`·`rename`이면 상태 이름이 삭제 제안·지움, 이름 바꾸기 제안·옮김. `to`는 이름 바꾸기의 새 경로. `suggested`는 '제안만' 모드라 쌓인 제안(체크아웃 대기가 아님), `saved`는 반영한 수정이 지금 저장된 상태인지(개발자가 저장하거나 다시 고치면 바뀌어 다시 보냄) |
+| `changes` | `items: {rel, status: 'applied' \| 'pending' \| 'conflict', isNew, kind: 'edit' \| 'delete' \| 'rename', to?, suggested?, saved?, discarded?}[]` | 변경 세트 목록. `kind`가 `delete`·`rename`이면 상태 이름이 삭제 제안·지움, 이름 바꾸기 제안·옮김. `to`는 이름 바꾸기의 새 경로. `suggested`는 '제안만' 모드라 쌓인 제안(체크아웃 대기가 아님), `saved`는 반영한 수정이 지금 저장된 상태인지(개발자가 저장하거나 다시 고치면 바뀌어 다시 보냄), `discarded`는 반영한 수정을 저장하지 않고 닫았거나 되돌려 파일에 없는 것 |
 | `cleared` | | 빈 화면으로 |
 
 ### 설정

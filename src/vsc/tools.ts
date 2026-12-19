@@ -192,6 +192,9 @@ async function autoSave(ctx: ToolContext, rel: string, uri: vscode.Uri, mayAutoS
   return { saved: true, note: '' };
 }
 
+/** 저장할 때 포맷 같은 것이 내용을 더 바꿨으면 모델에게 알린다(다음 old_string이 어긋나지 않게). */
+const REFORMATTED = ' (저장할 때 포맷 등으로 내용이 더 바뀌었습니다. 이 파일을 다시 고치기 전에 read_file로 지금 내용을 확인하세요)';
+
 // ---------- 툴 ----------
 
 export function createLocalTools(ctx: ToolContext): Tool[] {
@@ -439,9 +442,13 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       if (mode !== 'auto') {
         return withDiff(`편집했습니다: ${r.rel} (저장 전 상태입니다. 저장은 개발자가 합니다)`, r.rel, before, applyReplacement(before, rep));
       }
+      // 저장 전후를 비교한다(모델이 보낸 글로 계산한 내용과 비교하면, 편집기가 줄바꿈을 파일에 맞춘 것(CRLF)까지 바뀐 것으로 보게 된다).
+      const edited = doc.getText();
       const { saved, note } = await autoSave(ctx, r.rel, uri, mayAutoSave);
-      // 저장하며 포맷이 바뀌었을 수 있으니 지금 내용으로 보여 준다.
-      return withDiff(saved ? `편집하고 저장했습니다: ${r.rel}` : `편집했습니다: ${r.rel} (${note})`, r.rel, before, doc.getText(), saved ? { saved } : {});
+      // 저장하며 포맷이 바뀌었을 수 있으니 지금 내용으로 보여 주고, 바뀌었으면 모델에게도 알린다.
+      const after = doc.getText();
+      const text = saved ? `편집하고 저장했습니다: ${r.rel}${after !== edited ? REFORMATTED : ''}` : `편집했습니다: ${r.rel} (${note})`;
+      return withDiff(text, r.rel, before, after, saved ? { saved } : {});
     },
   };
 
@@ -478,11 +485,13 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       if (content) edit.insert(uri, new vscode.Position(0, 0), content);
       if (!(await vscode.workspace.applyEdit(edit))) throw new Error(`파일을 만들지 못했습니다: ${r.rel}`);
       ctx.changes.recordApplied(r.rel, uri, '', true);
+      // 저장 전후를 비교한다(편집기가 줄바꿈을 맞춘 것은 바뀐 것으로 보지 않는다).
+      const created = mode === 'auto' ? (await vscode.workspace.openTextDocument(uri)).getText() : content;
       const after = mode === 'auto' ? await autoSave(ctx, r.rel, uri, true) : undefined;
-      const text = after?.saved
-        ? `새 파일을 만들고 저장했습니다: ${r.rel} (형상관리 등록은 개발자가 직접 합니다)`
-        : `새 파일을 만들었습니다: ${r.rel} (내용은 저장 전 상태입니다. 형상관리 등록은 개발자가 직접 합니다)`;
       const shown = after?.saved ? (await vscode.workspace.openTextDocument(uri)).getText() : content;
+      const text = after?.saved
+        ? `새 파일을 만들고 저장했습니다: ${r.rel} (형상관리 등록은 개발자가 직접 합니다)${shown !== created ? REFORMATTED : ''}`
+        : `새 파일을 만들었습니다: ${r.rel} (내용은 저장 전 상태입니다. 형상관리 등록은 개발자가 직접 합니다)`;
       return withDiff(text, r.rel, '', shown, { isNew: true, ...(after?.saved ? { saved: true } : {}) });
     },
   };
