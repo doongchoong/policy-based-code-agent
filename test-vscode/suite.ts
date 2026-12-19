@@ -534,6 +534,16 @@ export async function run(): Promise<void> {
       assert.ok(posted.some((m) => m.type === 'error' && /세션 한도\(300토큰\)/.test(m.text) && m.action === 'newChat'), JSON.stringify(posted.filter((m) => m.type === 'error')));
       assert.ok(posted.some((m) => m.type === 'restoreInput' && m.text === '다시 열고 질문'), '질문은 입력창에 되돌린다');
       assert.ok(!posted.some((m) => m.type === 'user'), '진행 중인 대화처럼 말풍선을 그리지 않는다');
+
+      // 그 뒤 한도를 늘렸으면 저장할 때의 한도에 막히지 않고 이어 간다(지금 한도로 다시 확인).
+      await settings.update('contextWindowTokens', 5000, vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 300));
+      posted.length = 0;
+      queue.push({ text: '이어 감' });
+      await send('한도를 늘린 뒤 질문');
+      assert.equal(requests.length - before, 3, '늘린 한도로는 넘지 않아 보낸다');
+      assert.ok(posted.some((m) => m.type === 'user' && m.text === '한도를 늘린 뒤 질문'));
+      assert.ok(posted.some((m) => m.type === 'contextUsage' && m.window === 5000), '지금 한도로 다시 보여 준다');
     } finally {
       queue.length = 0;
       await settings.update('contextWindowTokens', undefined, vscode.ConfigurationTarget.Global);
@@ -1383,6 +1393,65 @@ export async function run(): Promise<void> {
     assert.equal(fs.readFileSync(p('auto-lock.txt'), 'utf8'), 'LOCK\n');
   });
 
+  await test('작업 모드: 체크아웃을 기다리는 동안 모드를 바꾸면 그 대기에도 따른다', async () => {
+    // 다음 시험이 앞 시험의 모드를 이어 쓰므로 끝나면 원래 값으로 돌려 둔다.
+    const prevMode = settingsG.inspect<string>('editMode')?.globalValue;
+    try {
+      await settingsG.update('editMode', 'review', vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 300));
+      await api.provider.newChat();
+      // 검토 모드로 기다리다가 자동으로 바꾸면 체크아웃을 알아채고, 저장도 바뀐 모드를 따른다.
+      fs.writeFileSync(p('wait-a.txt'), 'wait\n');
+      fs.chmodSync(p('wait-a.txt'), 0o444);
+      queue.push({ calls: [['edit_file', { path: 'wait-a.txt', old_string: 'wait', new_string: 'WAIT' }]] }, { text: '끝' });
+      let sub = api.provider.onDidRequestCheckout(() =>
+        setTimeout(() => {
+          void settingsG.update('editMode', 'auto', vscode.ConfigurationTarget.Global).then(() => fs.chmodSync(p('wait-a.txt'), 0o644));
+        }, 100),
+      );
+      posted.length = 0;
+      await send('기다리는 중에 자동으로');
+      sub.dispose();
+      assert.ok(posted.some((m) => m.type === 'checkout' && m.watching === false), '검토 모드로 시작한 대기');
+      assert.ok(posted.some((m) => m.type === 'checkoutResolved' && m.answer === 'detected'), JSON.stringify(posted.filter((m) => m.type === 'checkoutResolved')));
+      assert.match(toolResults()[0], /^편집하고 저장했습니다: wait-a\.txt/);
+      assert.equal(fs.readFileSync(p('wait-a.txt'), 'utf8'), 'WAIT\n');
+
+      // 기다리다가 '제안만'으로 바꾸면 더 기다리지 않고 제안으로 남긴다.
+      await settingsG.update('editMode', 'review', vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 300));
+      fs.writeFileSync(p('wait-b.txt'), 'wait\n');
+      fs.chmodSync(p('wait-b.txt'), 0o444);
+      queue.push({ calls: [['edit_file', { path: 'wait-b.txt', old_string: 'wait', new_string: 'WAIT' }]] }, { text: '끝' });
+      sub = api.provider.onDidRequestCheckout(() => setTimeout(() => void settingsG.update('editMode', 'suggest', vscode.ConfigurationTarget.Global), 100));
+      posted.length = 0;
+      await send('기다리는 중에 제안만으로');
+      sub.dispose();
+      assert.ok(posted.some((m) => m.type === 'checkoutResolved' && m.answer === 'suggest'), JSON.stringify(posted.filter((m) => m.type === 'checkoutResolved')));
+      assert.match(toolResults()[0], /^\{"status":"proposed","action":"edit","path":"wait-b\.txt"\}\n작업 모드가 '제안만'이라/);
+      assert.equal(changeOf('wait-b.txt')?.suggested, true);
+      assert.equal(fs.readFileSync(p('wait-b.txt'), 'utf8'), 'wait\n');
+
+      // 모드를 바꿔서 끝난 것은 "제안으로만 받기"가 아니라, 다시 검토로 바꾸면 체크아웃을 또 요청한다.
+      await hostCall({ type: 'discard', rel: 'wait-b.txt' });
+      await settingsG.update('editMode', 'review', vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 300));
+      const asked: string[][] = [];
+      sub = api.provider.onDidRequestCheckout((e) => {
+        asked.push(e.paths);
+        void api.provider.answerCheckout(e.id, 'suggest');
+      });
+      queue.push({ calls: [['edit_file', { path: 'wait-b.txt', old_string: 'wait', new_string: 'WAIT' }]] }, { text: '끝' });
+      await send('다시 검토로');
+      sub.dispose();
+      assert.deepEqual(asked, [['wait-b.txt']]);
+    } finally {
+      fs.chmodSync(p('wait-b.txt'), 0o644);
+      await settingsG.update('editMode', prevMode, vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  });
+
   await test("작업 모드: 정책(maxEditMode)이 상한이면 '자동'을 골라도 '검토'로 동작한다", async () => {
     fs.writeFileSync(p('cap.txt'), 'cap\n');
     configExtra = { maxEditMode: 'review' };
@@ -1395,7 +1464,7 @@ export async function run(): Promise<void> {
       const em = posted.filter((m) => m.type === 'editMode').at(-1);
       assert.deepEqual([em?.mode, em?.chosen, em?.max], ['review', 'auto', 'review']);
       assert.ok(
-        posted.some((m) => m.type === 'notice' && m.text === "정책에 따라 작업 모드가 '검토'(으)로 동작합니다(고른 모드: '자동')."),
+        posted.some((m) => m.type === 'notice' && m.text === "정책에 따라 작업 모드가 '검토'로 동작합니다(고른 모드: '자동')."),
         '정책이 모드를 낮추면 알린다',
       );
     } finally {

@@ -115,13 +115,23 @@ async function requestCheckout(ctx: ToolContext, files: ResolvedPath[], signal: 
   while (remaining.length) {
     const left = remaining;
     // 자동 모드는 체크아웃이 끝난 것을 알아채고 버튼 없이 이어 간다.
-    const ready = modeOf(ctx) === 'auto' ? () => left.every((f) => isWritable(f.abs)) : undefined;
+    // 기다리는 동안 작업 모드를 바꾸면 그것도 따른다: 자동으로 바꾸면 알아채기 시작, '제안만'으로 바꾸면 더 기다리지 않음.
+    const watching = modeOf(ctx) === 'auto';
     const answer = await ctx.checkout.ask(
       remaining.map((f) => f.rel),
       retry,
       signal,
-      ready,
+      {
+        watching,
+        check: () => {
+          const mode = modeOf(ctx);
+          if (mode === 'suggest') return 'suggest';
+          return (watching || mode === 'auto') && left.every((f) => isWritable(f.abs)) ? 'detected' : undefined;
+        },
+      },
     );
+    // '제안만'으로 바꿔서 끝났으면 "이 대화는 제안으로만 받기"로 남기지 않는다(다시 바꾸면 그때 체크아웃을 요청한다).
+    if (modeOf(ctx) === 'suggest') return;
     if (answer !== 'continue' && answer !== 'detected') {
       for (const f of remaining) ctx.suggestOnly.add(f.rel);
       return;
@@ -359,15 +369,17 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       );
       // '제안만' 모드는 파일을 건드리지 않으니 체크아웃도 요청하지 않는다.
       if (needCheckout.length && mode !== 'suggest') await requestCheckout(ctx, needCheckout, signal);
-      if (mode === 'suggest') lines.push("작업 모드가 '제안만'입니다. 고치는 내용은 모두 변경 세트에 제안으로 쌓이고, 개발자가 보고 적용합니다.");
+      // 체크아웃을 기다리는 동안 작업 모드를 바꿨을 수 있으니 안내는 지금 모드로 쓴다.
+      const shown = modeOf(ctx);
+      if (shown === 'suggest') lines.push("작업 모드가 '제안만'입니다. 고치는 내용은 모두 변경 세트에 제안으로 쌓이고, 개발자가 보고 적용합니다.");
 
       for (const r of resolved) {
         const op = ctx.changes.unresolved(r.rel);
         if (op && op.kind !== 'edit') lines.push(`${r.rel}: ${proposalName(op)}이 있음 (적용하거나 버리기 전에는 고칠 수 없습니다)`);
         else if (ctx.changes.pendingContent(r.rel) !== undefined) lines.push(`${r.rel}: 적용하지 않은 제안이 있음 (고치면 제안에 이어서 쌓입니다)`);
         else if (!r.exists) lines.push(canCreate ? `${r.rel}: 새 파일 (write_file로 만듭니다)` : `${r.rel}: 없는 파일`);
-        else if (mode === 'suggest') lines.push(`${r.rel}: ${isWritable(r.abs) ? '쓰기 가능' : '읽기 전용'} (고치면 변경 세트에 제안으로 쌓입니다)`);
-        else if (isWritable(r.abs)) lines.push(`${r.rel}: 쓰기 가능 (${mode === 'auto' ? '바로 고치고 저장합니다' : '바로 고칠 수 있습니다'})`);
+        else if (shown === 'suggest') lines.push(`${r.rel}: ${isWritable(r.abs) ? '쓰기 가능' : '읽기 전용'} (고치면 변경 세트에 제안으로 쌓입니다)`);
+        else if (isWritable(r.abs)) lines.push(`${r.rel}: 쓰기 가능 (${shown === 'auto' ? '바로 고치고 저장합니다' : '바로 고칠 수 있습니다'})`);
         else lines.push(`${r.rel}: 읽기 전용 (고치면 변경 세트에 제안으로 쌓입니다)`);
       }
       return lines.join('\n');
@@ -419,13 +431,17 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
         // 체크아웃을 요청하기 전에 바꿀 위치가 맞는지 먼저 확인한다.
         planReplace(await documentText(r.abs), oldStr, newStr);
         if (!ctx.suggestOnly.has(r.rel)) await requestCheckout(ctx, [r], signal);
-        if (!isWritable(r.abs)) {
+        // 기다리는 동안 작업 모드를 '제안만'으로 바꿨으면 체크아웃했어도 제안으로 남긴다.
+        const suggested = modeOf(ctx) === 'suggest';
+        if (!isWritable(r.abs) || suggested) {
           const before = await documentText(r.abs);
           const next = applyReplacement(before, planReplace(before, oldStr, newStr));
-          ctx.changes.recordPending(r.rel, uri, before, next);
-          return withDiff(pendingResult(r.rel), r.rel, before, next, { pending: true });
+          ctx.changes.recordPending(r.rel, uri, before, next, suggested ? { suggested: true } : {});
+          return withDiff(suggested ? suggestedResult(r.rel) : pendingResult(r.rel), r.rel, before, next, { pending: true });
         }
       }
+      // 체크아웃을 기다렸으면 그사이 작업 모드를 바꿨을 수 있으니, 저장할지는 지금 모드로 정한다.
+      const saveMode = modeOf(ctx);
 
       // 체크아웃하면서 내용이 바뀌었을 수 있으니 지금 내용으로 다시 계산한다.
       const doc = await vscode.workspace.openTextDocument(uri);
@@ -439,7 +455,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
         throw new Error('편집기가 변경을 거부했습니다. 파일이 편집기에서 읽기 전용으로 열려 있으면 닫았다가 다시 시도하세요.');
       }
       ctx.changes.recordApplied(r.rel, uri, before, false, dirtyBefore);
-      if (mode !== 'auto') {
+      if (saveMode !== 'auto') {
         return withDiff(`편집했습니다: ${r.rel} (저장 전 상태입니다. 저장은 개발자가 합니다)`, r.rel, before, applyReplacement(before, rep));
       }
       // 저장 전후를 비교한다(모델이 보낸 글로 계산한 내용과 비교하면, 편집기가 줄바꿈을 파일에 맞춘 것(CRLF)까지 바뀐 것으로 보게 된다).

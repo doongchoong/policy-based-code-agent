@@ -124,7 +124,7 @@ void post(String json) {
 | `toolStart` | `id`, `name`, `args`(JSON 문자열) | 단계 줄 추가(도는 표시) |
 | `toolEnd` | `id`, `result`, `isError`, `diff?` | 단계 줄 ✓ / ✗, 펼치면 입력·결과. `diff`가 있으면 단계 줄에 +N −M, 아래에 수정 내용 카드. `diff.deleted`면 지워질 내용과 "삭제 제안" 표시 |
 | `checkout` | `id`, `paths`, `retry`, `watching?` | 체크아웃 카드. `watching`이면(자동 모드) 체크아웃을 알아채고 스스로 이어 간다고 안내 |
-| `checkoutResolved` | `id`, `answer: 'continue' \| 'suggest' \| 'timeout' \| 'detected'` | 카드 버튼을 결과 줄로 바꿈. `detected`는 자동 모드가 체크아웃을 알아채고 이어 간 경우 |
+| `checkoutResolved` | `id`, `answer: 'continue' \| 'suggest' \| 'timeout' \| 'detected'` | 카드 버튼을 결과 줄로 바꿈. `detected`는 자동 모드가 체크아웃을 알아채고 이어 간 경우(기다리는 중에 자동으로 바꾼 경우도). 기다리는 중에 '제안만'으로 바꾸면 `suggest` |
 | `notice` | `text` | 회색 알림 줄 |
 | `error` | `text`, `action?: 'setToken' \| 'openSettings' \| 'newChat'`, `label?`, `query?` | 오류 상자(+버튼). `label`이 있으면 버튼 글(없으면 action마다 기본 글). `query`는 열 설정 이름(예: `codeAgent.llmUrl`). 버튼을 누르면 그대로 돌려줌. `newChat`은 서버가 권한 밖 요청이라고 막았을 때 |
 | `diag` | `text` (첫 줄 제목, `✓`/`✗`로 시작하는 줄) | 연결 확인 결과 카드 |

@@ -11,6 +11,16 @@ export interface CheckoutUi {
   resolved(id: string, answer: CheckoutAnswer): void;
 }
 
+/**
+ * 기다리는 동안 1초마다 확인하는 것. check가 답을 주면 버튼을 누르지 않아도 끝낸다
+ * (자동 모드에서 체크아웃이 끝난 것을 알아챔, 기다리는 중에 작업 모드를 '제안만'으로 바꿈).
+ * watching: 처음부터 알아채며 기다리는지(자동 모드). 알림 모양이 이것으로 정해진다.
+ */
+export interface CheckoutWatch {
+  watching: boolean;
+  check: () => 'detected' | 'suggest' | undefined;
+}
+
 const CONTINUE = '체크아웃 완료, 계속';
 const SUGGEST = '제안으로만 받기';
 
@@ -18,8 +28,8 @@ const SUGGEST = '제안으로만 받기';
  * 읽기 전용 파일을 고치기 전에 개발자에게 체크아웃을 요청하고, 답이 올 때까지 루프를 멈춘다.
  * 패널 카드와 알림 중 먼저 누른 쪽을 따른다. 체크아웃은 서버에 잠금을 거는 일이라 확장이 대신하지 않는다.
  * 모달 대화상자는 쓰지 않는다. 형상관리 도구가 VS Code 확장이면 모달이 그 화면을 막기 때문이다.
- * ready를 주면(자동 모드) 주기적으로 확인해, 체크아웃이 끝나면 버튼을 누르지 않아도 이어 간다.
- * 이때 알림은 진행 표시 알림으로 띄운다. 보통 알림은 코드로 닫을 수 없지만 진행 표시 알림은 일이 끝나면 저절로 닫힌다
+ * watch를 주면 주기적으로 확인해, 체크아웃이 끝나면(자동 모드) 버튼을 누르지 않아도 이어 간다.
+ * 자동 모드로 시작했으면 알림은 진행 표시 알림으로 띄운다. 보통 알림은 코드로 닫을 수 없지만 진행 표시 알림은 일이 끝나면 저절로 닫힌다
  * (알아채고 이어 가면 알림이 남지 않는다). "계속" 버튼은 필요 없고, 취소가 "제안으로만 받기"다.
  */
 export class CheckoutPrompter {
@@ -32,7 +42,7 @@ export class CheckoutPrompter {
     private readonly pollMs = 1000,
   ) {}
 
-  ask(paths: string[], retry: boolean, signal: AbortSignal, ready?: () => boolean): Promise<CheckoutAnswer> {
+  ask(paths: string[], retry: boolean, signal: AbortSignal, watch?: CheckoutWatch): Promise<CheckoutAnswer> {
     const id = `checkout-${++this.seq}`;
     return new Promise<CheckoutAnswer>((resolve, reject) => {
       let settled = false;
@@ -59,14 +69,20 @@ export class CheckoutPrompter {
         reject(abortError());
       };
       const timer = setTimeout(() => finish('timeout'), Math.max(1, this.timeoutSec()) * 1000);
-      const poll = ready ? setInterval(() => ready() && finish('detected'), this.pollMs) : undefined;
+      const poll = watch
+        ? setInterval(() => {
+            const answer = watch.check();
+            if (answer) finish(answer);
+          }, this.pollMs)
+        : undefined;
       signal.addEventListener('abort', onAbort, { once: true });
       this.pending.set(id, finish);
 
-      this.ui.show(id, paths, retry, !!ready);
+      const watching = watch?.watching === true;
+      this.ui.show(id, paths, retry, watching);
       const list = paths.length <= 3 ? paths.join(', ') : `${paths.slice(0, 3).join(', ')} 외 ${paths.length - 3}개`;
       const head = retry ? '아직 읽기 전용인 파일이 있습니다' : '읽기 전용 파일을 고치려 합니다';
-      if (ready) {
+      if (watching) {
         void vscode.window.withProgress(
           {
             location: vscode.ProgressLocation.Notification,

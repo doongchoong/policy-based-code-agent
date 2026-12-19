@@ -46,6 +46,9 @@ const countOf = (v: unknown): number => (typeof v === 'number' && Number.isFinit
 
 /** 작업 모드의 화면 이름(패널 media/chat.js의 이름과 같게) */
 const EDIT_MODE_NAME: Record<EditMode, string> = { suggest: '제안만', review: '검토', auto: '자동' };
+/** 알림 문구용: 모드 이름에 맞는 조사를 붙인다('검토'로, '자동'으로 / '검토'를, '자동'을). */
+const EDIT_MODE_TO: Record<EditMode, string> = { suggest: "'제안만'으로", review: "'검토'로", auto: "'자동'으로" };
+const EDIT_MODE_OBJ: Record<EditMode, string> = { suggest: "'제안만'을", review: "'검토'를", auto: "'자동'을" };
 
 const AGENTS_MD_MAX = 20000;
 /** 화면에서 복사할 수 있는 글의 최대 길이 */
@@ -186,8 +189,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               type: 'notice',
               text:
                 mode === chosen
-                  ? `작업 모드를 '${EDIT_MODE_NAME[mode]}'(으)로 바꿨습니다. 다음 편집부터 적용됩니다.`
-                  : `작업 모드로 '${EDIT_MODE_NAME[chosen]}'을(를) 골랐지만 정책에 따라 '${EDIT_MODE_NAME[mode]}'(으)로 동작합니다.`,
+                  ? `작업 모드를 ${EDIT_MODE_TO[mode]} 바꿨습니다. 다음 편집부터 적용됩니다.`
+                  : `작업 모드로 ${EDIT_MODE_OBJ[chosen]} 골랐지만 정책에 따라 ${EDIT_MODE_TO[mode]} 동작합니다.`,
             });
           }
         }
@@ -223,6 +226,42 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private postContextUsage(session: Session): void {
     const { size, source } = session.contextLimit;
     this.post({ type: 'contextUsage', tokens: session.contextTokens, window: size, source });
+  }
+
+  /**
+   * 다시 연 대화가 저장할 때의 한도로는 넘었을 때, 말풍선을 그리기 전에 지금 한도를 찾는다(대화를 시작할 때 하는 확인과 같다).
+   * 그동안은 답변 중처럼 다른 질문을 받지 않고, 멈추거나 다른 대화로 바꾸면 'stopped'. 찾지 못하면 undefined.
+   */
+  private async recheckRestoredLimit(convo: Conversation): Promise<ContextLimit | undefined | 'stopped'> {
+    this.busy = true;
+    let release!: () => void;
+    this.running = new Promise<void>((r) => (release = r));
+    const abort = (this.abort = new AbortController());
+    const log = (line: string) => this.log.info(line);
+    this.post({ type: 'busy', busy: true });
+    this.post({ type: 'phase', text: '세션 한도 확인 중…' });
+    try {
+      const token = await this.tokens.get(abort.signal);
+      const config = await loadConfig(token, { signal: abort.signal, log });
+      const limit = await resolveContextWindow(config, token, { signal: abort.signal, log });
+      if (abort.signal.aborted || this.convo !== convo) return 'stopped';
+      this.log.info(`다시 연 대화의 세션 한도 다시 확인: ${limit.size ? `${limit.size}토큰` : '모름'}`);
+      if (!limit.size) return undefined;
+      if (convo.restored) convo.restored = { ...convo.restored, contextLimit: limit };
+      this.postRestoredUsage(convo);
+      return limit;
+    } catch (e) {
+      if (abort.signal.aborted || this.convo !== convo) return 'stopped';
+      this.log.warn(`다시 연 대화의 세션 한도를 확인하지 못함: ${errorText(e)}`);
+      return undefined;
+    } finally {
+      this.busy = false;
+      if (this.abort === abort) this.abort = undefined;
+      this.post({ type: 'phase', text: '' });
+      this.post({ type: 'busy', busy: false });
+      this.running = undefined;
+      release();
+    }
   }
 
   /** 다시 연 대화: 저장해 둔 크기와 그때의 한도를 보여 준다(질문하면 지금 한도로 다시 보낸다). */
@@ -528,10 +567,19 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
 
     // 세션 한도에 닿은 대화는 더 보내지 않는다(질문은 입력창에 그대로 두고 새 대화를 권한다).
-    // 다시 연 대화는 저장할 때의 한도로 미리 본다(질문을 시작하면 지금 한도로 한 번 더 본다).
     const full = this.session
-      ? { tokens: this.session.contextTokens, limit: this.session.contextLimit }
+      ? { tokens: this.session.contextTokens, limit: this.session.contextLimit as ContextLimit | undefined }
       : { tokens: this.convo.restored?.contextTokens ?? 0, limit: this.convo.restored?.contextLimit };
+    if (!this.session && full.limit && overContextLimit(full.tokens, full.limit.size)) {
+      // 다시 연 대화가 저장할 때의 한도로는 넘었다. 그 뒤 한도가 늘었을 수 있으니(설정·정책·모델) 지금 한도로 다시 본다.
+      const now = await this.recheckRestoredLimit(this.convo);
+      if (now === 'stopped') {
+        this.postRaw({ type: 'restoreInput', text });
+        return;
+      }
+      // 지금 한도를 찾지 못했으면 옛 한도로 막지 않는다(평소처럼 대화를 시작해 보고, 거기서 다시 확인한다).
+      full.limit = now;
+    }
     if (full.limit && overContextLimit(full.tokens, full.limit.size)) {
       const e = new ContextLimitError(full.tokens, full.limit.size, full.limit.source);
       this.log.info(`세션 한도라 보내지 않음: ${full.tokens} ≥ ${full.limit.size}`);
@@ -859,7 +907,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     if (this.canEdit && modeNow !== modeBefore && modeNow !== chosen) {
       this.post({
         type: 'notice',
-        text: `정책에 따라 작업 모드가 '${EDIT_MODE_NAME[modeNow]}'(으)로 동작합니다(고른 모드: '${EDIT_MODE_NAME[chosen]}').`,
+        text: `정책에 따라 작업 모드가 ${EDIT_MODE_TO[modeNow]} 동작합니다(고른 모드: '${EDIT_MODE_NAME[chosen]}').`,
       });
     }
     const agentsMd = readAgentsMd(guard);
