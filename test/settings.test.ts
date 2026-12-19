@@ -11,17 +11,15 @@ import {
   resolveConfig,
   resolveContextWindow,
   contextWindowOf,
-  overContextLimit,
-  ContextLimitError,
   SETTING_DEFAULTS,
   AGENT_NAME_MAX,
   AGENT_AVATARS,
   EDIT_MODES,
   effectiveEditMode,
-  thresholdsWithin,
   SETTING_KEYS,
   SettingsError,
 } from '../src/core/settings';
+import { ContextLimitError, overContextLimit, thresholdsWithin } from '../src/core/policy/limit';
 
 describe('설정 목록', () => {
   it('package.json의 VS Code 설정과 키·기본값이 같다', () => {

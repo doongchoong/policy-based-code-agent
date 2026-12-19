@@ -16,17 +16,9 @@ import { rebuildRequest, RunLog, toListEvent, type RunEvent } from '../core/runl
 import { fetchSkillBody, fetchSkillIndex, loadSkillTool, type SkillIndex } from '../core/skills';
 import { PathError, PathGuard } from '../core/pathGuard';
 import { isSessionId, SessionStore, titleFrom, Transcript, type KeepPolicy } from '../core/sessions';
-import {
-  ContextLimitError,
-  effectiveEditMode,
-  thresholdsWithin,
-  isEditMode,
-  overContextLimit,
-  resolveContextWindow,
-  type ContextLimit,
-  type EditMode,
-  type EditPolicy,
-} from '../core/settings';
+import { effectiveEditMode, isEditMode, resolveContextWindow, type EditMode, type EditPolicy } from '../core/settings';
+import { ContextLimitError, type ContextLimit } from '../core/policy/limit';
+import { UsageMeter } from '../core/usageMeter';
 import type { ChatMessage, ToolCall } from '../core/types';
 import { TurnLock } from '../core/turnLock';
 import { MessageRouter, type PanelMessage } from '../core/messageRouter';
@@ -42,9 +34,6 @@ import { createLocalTools, readTextForModel } from './tools';
 import { todoTool } from '../core/todos';
 import { abortError, isAbortError } from '../core/types';
 import type { HostTokenSource } from './auth';
-
-/** 저장 파일에서 읽은 토큰 수: 양의 정수만, 아니면 0 */
-const countOf = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
 
 /** 작업 모드의 화면 이름(패널 media/chat.js의 이름과 같게) */
 const EDIT_MODE_NAME: Record<EditMode, string> = { suggest: '제안만', review: '검토', auto: '자동' };
@@ -70,10 +59,9 @@ interface Conversation {
   restored?: {
     history: ChatMessage[];
     summarized: boolean;
-    /** 마지막 대화 크기와, 저장할 때의 세션 한도(질문해서 지금 한도를 알기 전까지 쓴다) */
-    contextTokens?: number;
-    contextLimit?: ContextLimit;
   };
+  /** 대화 크기와 세션 한도(다시 연 대화는 저장해 둔 값으로 시작한다). 이 대화의 Session도 같은 것을 쓴다 */
+  usage: UsageMeter;
   /** 실행 기록. 다시 연 대화는 필요할 때(실행 기록을 열거나 질문할 때) 파일에서 읽는다. */
   log?: RunLog;
   /** 실행 기록 중 파일에 쓴 이벤트 수 */
@@ -81,7 +69,15 @@ interface Conversation {
 }
 
 function newConversation(): Conversation {
-  return { id: `code-agent-${randomUUID()}`, title: '', createdAt: Date.now(), turns: 0, transcript: new Transcript(), logSaved: 0 };
+  return {
+    id: `code-agent-${randomUUID()}`,
+    title: '',
+    createdAt: Date.now(),
+    turns: 0,
+    transcript: new Transcript(),
+    usage: new UsageMeter(),
+    logSaved: 0,
+  };
 }
 
 interface Session {
@@ -98,16 +94,8 @@ interface Session {
   skillsVersion?: string;
   /** 화면에 보일 MCP 툴 이름(title) */
   toolLabels: Record<string, string>;
-  /** 마지막 모델 요청에 실린 입력 토큰 수(서버가 알려 준 값) */
-  lastPromptTokens: number;
-  /** 세션 한도(토큰)와 출처(정책 > 로컬 설정 > 모델 크기). 크기 0이면 모름(대화를 시작한 뒤 찾아 채운다) */
-  contextLimit: ContextLimit;
-  /** 지금 대화의 크기(마지막 모델 요청의 입력 + 출력 토큰). 패널의 "컨텍스트 N%" */
-  contextTokens: number;
-  /** 세션 한도를 찾는 중이면 끝날 때까지(크기를 아는 대화가 한도를 넘었는지 보려면 기다려야 한다) */
-  limitReady: Promise<void>;
-  /** 새 대화를 이미 권했는지(대화마다 한 번) */
-  suggestedNewChat: boolean;
+  /** 대화 크기와 세션 한도(그 대화의 Conversation.usage와 같은 것) */
+  usage: UsageMeter;
   /** 하위 에이전트가 질문마다 이어 쓰는 것(모델 요청 함수, 진행 표시·실행 기록) */
   hooks: {
     chat?: ChatFn;
@@ -224,10 +212,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
-  /** 입력창 아래 "컨텍스트 N%" */
-  private postContextUsage(session: Session): void {
-    const { size, source } = session.contextLimit;
-    this.post({ type: 'contextUsage', tokens: session.contextTokens, window: size, source });
+  /** 입력창 아래 "컨텍스트 N%"(크기를 모르면 보내지 않는다). 대화를 시작하기 전이면 저장해 둔 한도로 보인다. */
+  private postUsage(convo: Conversation): void {
+    const view = convo.usage.view();
+    if (view) this.post({ ...view });
   }
 
   /**
@@ -248,8 +236,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       if (abort.signal.aborted || this.convo !== convo) return 'stopped';
       this.log.info(`다시 연 대화의 세션 한도 다시 확인: ${limit.size ? `${limit.size}토큰` : '모름'}`);
       if (!limit.size) return undefined;
-      if (convo.restored) convo.restored = { ...convo.restored, contextLimit: limit };
-      this.postRestoredUsage(convo);
+      convo.usage.savedLimit = limit;
+      this.postUsage(convo);
       return limit;
     } catch (e) {
       if (abort.signal.aborted || this.convo !== convo) return 'stopped';
@@ -260,13 +248,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.post({ type: 'busy', busy: false });
       handle.end();
     }
-  }
-
-  /** 다시 연 대화: 저장해 둔 크기와 그때의 한도를 보여 준다(질문하면 지금 한도로 다시 보낸다). */
-  private postRestoredUsage(convo: Conversation): void {
-    const tokens = convo.restored?.contextTokens;
-    const limit = convo.restored?.contextLimit;
-    if (tokens) this.post({ type: 'contextUsage', tokens, window: limit?.size ?? 0, source: limit?.source ?? 'none' });
   }
 
   /** 답변 머리의 이름·그림(설정 agentName, agentAvatar) */
@@ -327,7 +308,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: 'cleared' });
     this.postSession();
     if (convo.transcript.length) this.post({ type: 'sessionOpened', id: convo.id, title: convo.title, transcript: convo.transcript.items, past: true });
-    this.postRestoredUsage(convo);
+    this.postUsage(convo);
     if (this.runLogOpen) this.postRunLog();
     this.scheduleContext();
   }
@@ -347,12 +328,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     const files = await this.changes.rewind(convo.id, turn, { save: this.editMode() === 'auto' });
-    if (this.session) {
-      this.session.agent.rewindTo(turn);
-      // 줄어든 크기는 다음 요청에서 서버가 알려 준다. 그때까지 패널에는 보이지 않는다.
-      this.session.contextTokens = 0;
-    }
-    else if (convo.restored) convo.restored = { ...convo.restored, history: cutAtTurn(convo.restored.history, turn), contextTokens: 0 };
+    if (this.session) this.session.agent.rewindTo(turn);
+    else if (convo.restored) convo.restored = { ...convo.restored, history: cutAtTurn(convo.restored.history, turn) };
+    // 줄어든 크기는 다음 요청에서 서버가 알려 준다. 그때까지 패널에는 보이지 않는다.
+    convo.usage.rewound();
     const asked = convo.transcript.cutAtTurn(turn);
     const question = typeof asked?.text === 'string' ? asked.text : '';
     this.log.info(`되돌리기: ${turn + 1}번째 질문부터. 파일 ${files.reverted.length}개 되돌림, ${files.skipped.length}개 건너뜀`);
@@ -440,8 +419,6 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     const policy = session?.config.keep ?? localKeepPolicy();
     try {
       const history = session ? session.agent.history() : (convo.restored?.history ?? []);
-      const lastSize = session ? session.contextTokens : (convo.restored?.contextTokens ?? 0);
-      const lastLimit = session?.contextLimit.size ? session.contextLimit : convo.restored?.contextLimit;
       let saved = false;
       if (policy.maxCount > 0 && history.some((m) => m.role === 'user')) {
         store.save({
@@ -453,8 +430,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           turns: convo.turns,
           history,
           summarized: session ? session.agent.hasSummaries : convo.restored?.summarized === true,
-          ...(lastSize ? { contextTokens: lastSize } : {}),
-          ...(lastLimit?.size && lastLimit.source !== 'none' ? { contextWindow: lastLimit.size, contextSource: lastLimit.source } : {}),
+          ...convo.usage.toSaved(),
           transcript: convo.transcript.items,
         });
         saved = true;
@@ -504,14 +480,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       createdAt: r.createdAt,
       turns: r.turns,
       transcript: new Transcript(r.transcript),
-      restored: {
-        history: r.history,
-        summarized: r.summarized,
-        contextTokens: countOf(r.contextTokens),
-        ...(countOf(r.contextWindow) && (r.contextSource === 'policy' || r.contextSource === 'setting' || r.contextSource === 'model')
-          ? { contextLimit: { size: countOf(r.contextWindow), source: r.contextSource, modelSize: 0 } }
-          : {}),
-      },
+      restored: { history: r.history, summarized: r.summarized },
+      usage: UsageMeter.fromSaved(r),
       logSaved: 0,
     });
   }
@@ -563,10 +533,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     }
 
     // 세션 한도에 닿은 대화는 더 보내지 않는다(질문은 입력창에 그대로 두고 새 대화를 권한다).
-    const full = this.session
-      ? { tokens: this.session.contextTokens, limit: this.session.contextLimit as ContextLimit | undefined }
-      : { tokens: this.convo.restored?.contextTokens ?? 0, limit: this.convo.restored?.contextLimit };
-    if (!this.session && full.limit && overContextLimit(full.tokens, full.limit.size)) {
+    const usage = this.convo.usage;
+    let limit = usage.limit;
+    if (usage.overSavedLimit) {
       // 다시 연 대화가 저장할 때의 한도로는 넘었다. 그 뒤 한도가 늘었을 수 있으니(설정·정책·모델) 지금 한도로 다시 본다.
       const now = await this.recheckRestoredLimit(this.convo);
       if (now === 'stopped') {
@@ -574,11 +543,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         return;
       }
       // 지금 한도를 찾지 못했으면 옛 한도로 막지 않는다(평소처럼 대화를 시작해 보고, 거기서 다시 확인한다).
-      full.limit = now;
+      limit = now;
     }
-    if (full.limit && overContextLimit(full.tokens, full.limit.size)) {
-      const e = new ContextLimitError(full.tokens, full.limit.size, full.limit.source);
-      this.log.info(`세션 한도라 보내지 않음: ${full.tokens} ≥ ${full.limit.size}`);
+    const blocked = usage.gate(limit);
+    if (blocked) {
+      const e = blocked;
+      this.log.info(`세션 한도라 보내지 않음: ${e.tokens} ≥ ${e.limit}`);
       this.post({ type: 'error', text: e.message, action: 'newChat' });
       this.postRaw({ type: 'restoreInput', text });
       return;
@@ -648,10 +618,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       const attached = await this.readAttachments(attachList, session, config.maxToolResultChars);
       // 긴 대화 자동 정리: 지난 요청이 기준을 넘었으면 이번 질문 전에 지난 턴의 툴 결과를 줄인다.
       // 세션 한도가 작으면 기준도 한도 안으로 낮춘다(한도에 막히기 전에 정리하도록).
-      const trimAt = this.thresholds(session).trim;
-      if (trimAt && session.lastPromptTokens >= trimAt) {
+      const trimAt = session.usage.trimAt(config.contextTrimTokens, config.newChatSuggestTokens);
+      if (trimAt) {
         const r = session.agent.trimOldToolResults(1);
-        this.log.info(`긴 대화 정리: 입력 ${session.lastPromptTokens}토큰 ≥ ${trimAt}, 툴 결과 ${r.count}개(${r.saved}자) 줄임`);
+        this.log.info(`긴 대화 정리: 입력 ${session.usage.lastPromptTokens}토큰 ≥ ${trimAt}, 툴 결과 ${r.count}개(${r.saved}자) 줄임`);
         if (r.count) {
           this.post({
             type: 'notice',
@@ -677,10 +647,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       const chat: ChatFn = async (messages, tools, cb, signal) => {
       // 질문 도중에 세션 한도에 닿으면 다음 요청(하위 에이전트 포함)을 하지 않고 멈춘다.
       // 다시 연 대화처럼 크기를 이미 알면 한도를 찾을 때까지 기다렸다가 본다.
-      if (session.contextTokens > 0) await session.limitReady;
-      if (overContextLimit(session.contextTokens, session.contextLimit.size)) {
-        throw new ContextLimitError(session.contextTokens, session.contextLimit.size, session.contextLimit.source);
-      }
+      await session.usage.beforeRequest();
       requested = true;
       const n = ++calls;
       const t = Date.now();
@@ -751,14 +718,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           onTurnStart: () => this.post({ type: 'assistantStart' }),
           onDelta: (t) => this.post({ type: 'delta', text: t }),
           onTurnEnd: (_content, usage) => {
-            const prompt = usage?.prompt_tokens ?? usage?.total_tokens;
-            if (prompt) session.lastPromptTokens = prompt;
-            // 다음 요청에는 이번 입력과 출력이 모두 실리므로 둘을 더한 것이 지금 대화의 크기다.
-            const used = (usage?.prompt_tokens ?? 0) + (usage?.completion_tokens ?? 0) || (usage?.total_tokens ?? 0);
-            if (used) {
-              session.contextTokens = used;
-              this.postContextUsage(session);
-            }
+            if (session.usage.record(usage)) this.postUsage(convo);
             this.post({ type: 'assistantEnd', usage });
           },
           onSummary: (s) => {
@@ -787,7 +747,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       } else if (outcome === 'aborted') {
         this.post({ type: 'notice', text: '중단했습니다.' });
       }
-      this.maybeSuggestNewChat(session);
+      this.maybeSuggestNewChat(session, convo);
     } catch (e) {
       if (isAbortError(e)) {
         outcome = 'aborted';
@@ -947,26 +907,22 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       tools,
       skillsVersion: ext.skills?.version,
       toolLabels: ext.labels,
-      lastPromptTokens: 0,
-      contextLimit: { size: 0, source: 'none', modelSize: 0 },
       // 다시 연 대화면 저장해 둔 크기에서 시작한다(한도를 넘은 대화면 첫 요청부터 막는다).
-      contextTokens: restored?.contextTokens ?? 0,
-      limitReady: Promise.resolve(),
-      suggestedNewChat: false,
+      usage: convo.usage,
       hooks,
     };
     this.postStatus(session);
     // 컨텍스트 크기는 기다리지 않고 찾는다(못 찾으면 패널은 토큰 수만 보여 줌). 크기를 아는 대화는 첫 요청 전에 기다린다.
-    session.limitReady = resolveContextWindow(config, token, { log: (line) => this.log.info(line) })
-      .then((limit) => {
-        session.contextLimit = limit;
+    session.usage.start(
+      () => resolveContextWindow(config, token, { log: (line) => this.log.info(line) }),
+      (limit) => {
         this.log.info(
           `세션 한도: ${limit.size ? `${limit.size}토큰(${{ policy: '정책', setting: '로컬 설정', model: '모델 크기', none: '' }[limit.source]})` : '모름'}` +
             (limit.modelSize ? `, 모델 크기 ${limit.modelSize}토큰` : ''),
         );
-        if (this.session === session && session.contextTokens) this.postContextUsage(session);
-      })
-      .catch(() => undefined);
+        if (this.session === session) this.postUsage(convo);
+      },
+    );
     return session;
   }
 
@@ -1050,18 +1006,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     await s.update('conversationCompression', on, target);
   }
 
-  /** 보낸 대화가 기준을 넘으면 새 대화를 권한다(대화마다 한 번). */
-  /** 긴 대화 정리·새 대화 권유 기준. 세션 한도가 있으면 그 안으로 낮춘다. */
-  private thresholds(session: Session): { trim: number; suggest: number } {
-    return thresholdsWithin(session.contextLimit.size, session.config.contextTrimTokens, session.config.newChatSuggestTokens);
-  }
-
-  private maybeSuggestNewChat(session: Session): void {
-    const limit = this.thresholds(session).suggest;
-    if (!limit || session.suggestedNewChat || session.lastPromptTokens < limit || this.session !== session) return;
-    session.suggestedNewChat = true;
-    this.log.info(`새 대화 권유: 마지막 요청 입력 ${session.lastPromptTokens}토큰 ≥ ${limit}`);
-    this.post({ type: 'suggestNewChat', tokens: session.lastPromptTokens, compression: session.agent.compress });
+  /** 보낸 대화가 기준을 넘으면 새 대화를 권한다(대화마다 한 번). 기준은 세션 한도 안으로 낮춘다. */
+  private maybeSuggestNewChat(session: Session, convo: Conversation): void {
+    if (this.session !== session) return;
+    const at = session.usage.takeNewChatSuggestion(session.config.contextTrimTokens, session.config.newChatSuggestTokens);
+    if (!at) return;
+    this.log.info(`새 대화 권유: 마지막 요청 입력 ${session.usage.lastPromptTokens}토큰 ≥ ${at}`);
+    this.post({ type: 'suggestNewChat', tokens: session.usage.lastPromptTokens, compression: session.agent.compress });
   }
 
   /** 패널에서 온 메시지. 이름별 처리는 messageHandlers()에 모여 있다. */
@@ -1086,8 +1037,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: 'compression', on: compressionSetting() });
         this.postAgent();
         this.postEditMode();
-        if (this.session?.contextTokens) this.postContextUsage(this.session);
-        else if (!this.session) this.postRestoredUsage(this.convo);
+        this.postUsage(this.convo);
         this.postContext(true);
       })
       .on('setCompression', (m) => (typeof m.on === 'boolean' ? this.setCompression(m.on) : undefined))

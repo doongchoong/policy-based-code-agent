@@ -6,6 +6,7 @@ import { errorText, withTimeout } from './async';
 import { tokenFor, v1Url } from './llm';
 import { DEFAULT_KEEP, type KeepPolicy } from './sessions';
 import { isAbortError } from './types';
+import type { ContextLimit } from './policy/limit';
 
 /** 로컬 설정. IDE 설정 화면에 나오는 항목과 같다. */
 export interface Settings {
@@ -417,14 +418,6 @@ export function contextWindowOf(entry: unknown): number {
   return 0;
 }
 
-/** 세션 한도와 그 출처. policy: 원격 설정, setting: 로컬 설정, model: 모델 크기, none: 모름 */
-export interface ContextLimit {
-  size: number;
-  source: 'policy' | 'setting' | 'model' | 'none';
-  /** /v1/models가 알려 준 모델 크기(모르면 0) */
-  modelSize: number;
-}
-
 /**
  * 세션 한도. 정책(원격 설정) > 로컬 설정 > 모델 크기 순으로 정한다. 정책과 설정은 모델보다 작게 잡을 수 있고
  * (세션을 일부러 작게), 모델보다 크게 잡으면 모델 크기를 쓴다. 모델 크기는 /v1/models에서 이 모델의 항목을 찾아 읽는다.
@@ -443,34 +436,4 @@ export async function resolveContextWindow(
     return { size: set, source: config.contextWindowFrom === 'remote' ? 'policy' : 'setting', modelSize };
   }
   return modelSize ? { size: modelSize, source: 'model', modelSize } : { size: 0, source: 'none', modelSize: 0 };
-}
-
-/** 대화가 세션 한도에 닿았는지(한도를 모르면 false) */
-export const overContextLimit = (tokens: number, limit: number): boolean => limit > 0 && tokens >= limit;
-
-/** 세션 한도에 닿아 모델 요청을 하지 않을 때. 호스트는 새 대화를 권한다. */
-export class ContextLimitError extends Error {
-  constructor(
-    readonly tokens: number,
-    readonly limit: number,
-    readonly source: ContextLimit['source'],
-  ) {
-    super(
-      `이 대화가 ${source === 'policy' ? '정책이 정한 ' : ''}세션 한도(${limit.toLocaleString('en-US')}토큰)에 닿아 더 이어갈 수 없습니다(지금 ${tokens.toLocaleString('en-US')}토큰). 새 대화를 시작하세요.`,
-    );
-  }
-}
-
-/** 세션 한도 중 긴 대화 정리·새 대화 권유가 늦어도 동작해야 하는 비율 */
-export const TRIM_SHARE = 0.6;
-export const SUGGEST_SHARE = 0.8;
-
-/**
- * 세션 한도가 있으면 긴 대화 정리(trim)·새 대화 권유(suggest) 기준을 한도 안으로 낮춘다.
- * 정책이 한도를 작게 잡아도 두 기능이 한도에 막히기 전에 먼저 동작하게 하려는 것이다. 0(끔)은 그대로 둔다.
- */
-export function thresholdsWithin(limit: number, trim: number, suggest: number): { trim: number; suggest: number } {
-  if (!(limit > 0)) return { trim, suggest };
-  const cap = (v: number, share: number) => (v > 0 ? Math.min(v, Math.max(1, Math.floor(limit * share))) : 0);
-  return { trim: cap(trim, TRIM_SHARE), suggest: cap(suggest, SUGGEST_SHARE) };
 }
