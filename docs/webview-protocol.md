@@ -3,11 +3,16 @@
 채팅 화면은 IDE에 의존하지 않는 웹 페이지입니다. VS Code는 웹뷰에, 이클립스는 SWT `Browser`에 같은 파일을 싣고, 호스트(IDE 쪽 코드)와는 JSON 메시지만 주고받습니다.
 
 ```
-media/chat.css     색·글꼴은 --ca-* 토큰으로만 씀
-media/markdown.js  모델 답변 마크다운 → DOM (HTML 문자열을 끼워 넣지 않음)
-media/highlight.js 코드 색 칠하기, 언어 추정
-media/chat.js      화면 전체를 #app 안에 만들고, 메시지를 처리
+media/chat.css      색·글꼴은 --ca-* 토큰으로만 씀
+media/markdown.js   모델 답변 마크다운 → DOM (HTML 문자열을 끼워 넣지 않음)
+media/highlight.js  코드 색 칠하기, 언어 추정
+media/panel-kit.js  공용 조각: 호스트 연결, 아이콘·답변 머리 그림, DOM 도우미
+media/diff-view.js  수정 내용(diff) 카드
+media/run-log.js    실행 기록 탭
+media/chat.js       화면 전체를 #app 안에 만들고, 메시지를 처리(위 조각들을 만들어 씀)
 ```
+
+`chat.js`를 뺀 스크립트는 실리기만 해서는 아무 일도 하지 않고 전역 이름 하나(`CodeAgentMarkdown`, `CodeAgentHighlight`, `CodeAgentPanelKit`, `CodeAgentDiffView`, `CodeAgentRunLog`)만 남깁니다. `chat.js`가 그것들을 만들어 씁니다.
 
 호스트가 주는 HTML은 껍데기뿐입니다.
 
@@ -23,12 +28,15 @@ media/chat.js      화면 전체를 #app 안에 만들고, 메시지를 처리
 <div id="app"></div>
 <script src="markdown.js"></script>
 <script src="highlight.js"></script>
+<script src="panel-kit.js"></script>
+<script src="diff-view.js"></script>
+<script src="run-log.js"></script>
 <script src="chat.js"></script>
 </body>
 </html>
 ```
 
-`markdown.js`와 `highlight.js`를 `chat.js`보다 먼저 싣습니다. `highlight.js`가 없으면 코드를 칠하지 않을 뿐 나머지는 그대로 동작합니다. 인라인 `<script>`와 `style` 속성은 쓰지 않으므로 CSP에 `unsafe-inline`이 필요 없습니다.
+스크립트는 위 순서대로 싣습니다(`chat.js`가 마지막). `highlight.js`가 없으면 코드를 칠하지 않을 뿐 나머지는 그대로 동작합니다. 인라인 `<script>`와 `style` 속성은 쓰지 않으므로 CSP에 `unsafe-inline`이 필요 없습니다.
 
 ## 호스트 연결
 

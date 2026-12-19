@@ -41,6 +41,12 @@ export class PanelPort implements vscode.Disposable {
   }
 }
 
+/**
+ * 패널 스크립트와 싣는 순서(앞의 것을 뒤의 것이 쓴다). 이클립스 껍데기·미리보기·규격 문서도 이 순서를 따른다(시험으로 맞춘다).
+ * highlight.js만 빠져도 된다(코드를 칠하지 않을 뿐).
+ */
+export const PANEL_SCRIPTS = ['markdown.js', 'highlight.js', 'panel-kit.js', 'diff-view.js', 'run-log.js', 'chat.js'] as const;
+
 /** 화면은 media/chat.js가 #app 안에 만든다. 이클립스도 같은 껍데기에 같은 파일을 싣는다. */
 export function panelHtml(webview: vscode.Webview, media: vscode.Uri): string {
   const nonce = [...Array(32)].map(() => Math.floor(Math.random() * 36).toString(36)).join('');
@@ -55,9 +61,7 @@ export function panelHtml(webview: vscode.Webview, media: vscode.Uri): string {
 </head>
 <body>
 <div id="app"></div>
-<script nonce="${nonce}" src="${uri('markdown.js')}"></script>
-<script nonce="${nonce}" src="${uri('highlight.js')}"></script>
-<script nonce="${nonce}" src="${uri('chat.js')}"></script>
+${PANEL_SCRIPTS.map((f) => `<script nonce="${nonce}" src="${uri(f)}"></script>`).join('\n')}
 </body>
 </html>`;
 }

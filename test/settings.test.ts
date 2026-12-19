@@ -68,9 +68,10 @@ describe('설정 목록', () => {
   it('에이전트 그림: package.json의 선택지와 화면의 그림 목록이 core 목록과 같다', () => {
     const pkg = JSON.parse(readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
     assert.deepEqual(pkg.contributes.configuration.properties['codeAgent.agentAvatar'].enum, [...AGENT_AVATARS]);
-    const js = readFileSync(path.join(__dirname, '..', '..', 'media', 'chat.js'), 'utf8');
+    // 그림은 패널 공용 조각(panel-kit.js)에 있다.
+    const js = readFileSync(path.join(__dirname, '..', '..', 'media', 'panel-kit.js'), 'utf8');
     const block = js.slice(js.indexOf('const AVATARS = {'), js.indexOf('const DEFAULT_AVATAR'));
-    const keys = [...block.matchAll(/^ {4}(\w+): \[$/gm)].map((m) => m[1]);
+    const keys = [...block.matchAll(/^ {6}(\w+): \[$/gm)].map((m) => m[1]);
     assert.deepEqual(keys, [...AGENT_AVATARS]);
   });
 

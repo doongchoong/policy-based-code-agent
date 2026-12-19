@@ -11,159 +11,10 @@
   /** 코드 하이라이터(highlight.js). 없으면 칠하지 않는다. */
   const HL = w.CodeAgentHighlight ?? null;
 
-  // ───────────── 호스트 연결 ─────────────
-  // VS Code: acquireVsCodeApi().postMessage / window 'message' 이벤트
-  // 이클립스: BrowserFunction codeAgentHostPost(json) / browser.execute("codeAgent.receive(...)")
-  // 그 밖(브라우저 미리보기): 콘솔에 찍는다.
-  const host = (() => {
-    if (typeof w.acquireVsCodeApi === 'function') {
-      const api = w.acquireVsCodeApi();
-      return { kind: 'vscode', post: (/** @type {any} */ m) => api.postMessage(m) };
-    }
-    // BrowserFunction이 페이지보다 늦게 붙어도 되도록 보낼 때마다 찾는다.
-    return {
-      kind: typeof w.codeAgentHostPost === 'function' ? 'eclipse' : 'none',
-      post: (/** @type {any} */ m) => {
-        if (typeof w.codeAgentHostPost === 'function') w.codeAgentHostPost(JSON.stringify(m));
-        else console.log('[host]', m);
-      },
-    };
-  })();
-  document.documentElement.dataset.host = host.kind;
-
-  // ───────────── 아이콘(16×16, 선) ─────────────
-  /** @type {Record<string, string[]>} */
-  const ICONS = {
-    symbol: ['M6 3.5H5.2c-.8 0-1.4.6-1.4 1.4v1.6L2.6 8l1.2 1.5v1.6c0 .8.6 1.4 1.4 1.4H6', 'M10 3.5h.8c.8 0 1.4.6 1.4 1.4v1.6L13.4 8l-1.2 1.5v1.6c0 .8-.6 1.4-1.4 1.4H10'],
-    goto: ['M2.5 8h7.5', 'M7.2 5.2 10 8l-2.8 2.8', 'M13 3.5v9'],
-    agent: ['M8 7.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z', 'M3.8 13.2c.6-2.3 2.2-3.6 4.2-3.6s3.6 1.3 4.2 3.6'],
-    undo: ['M5.6 3.6 2.8 6.4l2.8 2.8', 'M3 6.4h6.2a3.3 3.3 0 0 1 0 6.6H7'],
-    open: ['M9.2 2.5h4.3v4.3', 'M13.5 2.5 7.6 8.4', 'M12 9.6v3.1c0 .5-.4.8-.8.8H3.3c-.5 0-.8-.3-.8-.8V4.8c0-.5.3-.8.8-.8h3.1'],
-    send: ['M8 13V3.5', 'M3.8 7.5 8 3.3l4.2 4.2'],
-    stop: ['M4.5 4.5h7v7h-7Z'],
-    plus: ['M8 3.2v9.6', 'M3.2 8h9.6'],
-    copy: ['M5.5 5.5h7v7h-7Z', 'M3.5 10.5v-7h7'],
-    check: ['M3.5 8.5 6.5 11.5 12.5 4.8'],
-    x: ['M4.5 4.5l7 7', 'M11.5 4.5l-7 7'],
-    file: ['M4 2.5h5l3 3v8H4Z', 'M9 2.5v3h3'],
-    filePlus: ['M4 2.5h5l3 3v8H4Z', 'M9 2.5v3h3', 'M8 7.5v4', 'M6 9.5h4'],
-    folder: ['M2.5 4.5h4l1.5 1.5h5.5v6.5h-11Z'],
-    search: ['M10.2 10.2 13.5 13.5', 'M7 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z'],
-    pencil: ['M10.5 3 13 5.5 6 12.5H3.5V10Z'],
-    move: ['M2.5 8h10', 'M9 4.5 12.5 8 9 11.5'],
-    list: ['M6 4.5h7.5', 'M6 8h7.5', 'M6 11.5h7.5', 'M2.8 4.5h.4', 'M2.8 8h.4', 'M2.8 11.5h.4'],
-    pulse: ['M1.5 8h3l1.5-4 3 8 1.5-4h4'],
-    chevron: ['M6 4l4 4-4 4'],
-    chevronDown: ['M4 6l4 4 4-4'],
-    trash: ['M2.8 4.5h10.4', 'M6.2 4.5V2.8h3.6v1.7', 'M4.3 4.5l.6 8.7h6.2l.6-8.7', 'M6.8 7v4', 'M9.2 7v4'],
-    down: ['M8 3.5v9', 'M3.8 8.3 8 12.5l4.2-4.2'],
-    warn: ['M8 2.5 14 13.2H2Z', 'M8 6.5v3', 'M8 11.3v.2'],
-    info: ['M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z', 'M8 7.3v3.7', 'M8 5v.2'],
-    lock: ['M5 7V5.2a3 3 0 0 1 6 0V7', 'M3.8 7h8.4v6.5H3.8Z'],
-    bolt: ['M9.2 1.8 3.8 9h4l-1 5.2L12.2 7h-4Z'],
-    tool: ['M9.8 3.2a3 3 0 0 0 3 4.1l-5.5 5.5a1.5 1.5 0 0 1-2.1-2.1l5.5-5.5a3 3 0 0 0-.9-2Z'],
-    book: ['M3 3.2h4a1.5 1.5 0 0 1 1 .4v9.6a1.5 1.5 0 0 0-1-.4H3Z', 'M13 3.2H9a1.5 1.5 0 0 0-1 .4v9.6a1.5 1.5 0 0 1 1-.4h4Z'],
-    plug: ['M6 2.5v3', 'M10 2.5v3', 'M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0Z', 'M8 11.5v2'],
-    at: ['M8 10.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6Z', 'M10.3 5.9v3.2a1.6 1.6 0 0 0 3.2 0V8a5.5 5.5 0 1 0-2.2 4.4'],
-    circle: ['M8 12.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Z'],
-    dot: ['M8 12.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Z', 'M8 9.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z'],
-  };
-  const SVG = 'http://www.w3.org/2000/svg';
-
-  /** @param {string} name @param {string} [cls] */
-  function icon(name, cls) {
-    const svg = document.createElementNS(SVG, 'svg');
-    svg.setAttribute('viewBox', '0 0 16 16');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('class', `ca-icon${cls ? ` ${cls}` : ''}`);
-    for (const d of ICONS[name] ?? []) {
-      const p = document.createElementNS(SVG, 'path');
-      p.setAttribute('d', d);
-      svg.append(p);
-    }
-    return svg;
-  }
-
-  // 답변 머리의 그림(이 프로젝트에서 그린 것). 설정 codeAgent.agentAvatar로 고른다.
-  // 32×32 칸, 색은 테마와 상관없이 고정. [태그, 속성] 목록을 위에서부터 겹쳐 그린다.
-  /** @type {Record<string, Array<[string, Record<string, string|number>]>>} */
-  const AVATARS = {
-    // 경비 로봇: 강철 헬멧에 검은 바이저
-    robot: [
-      ['rect', { x: 3.5, y: 13, width: 4, height: 8, rx: 1.5, fill: '#5B6575' }], // 왼쪽 귀판
-      ['rect', { x: 24.5, y: 13, width: 4, height: 8, rx: 1.5, fill: '#5B6575' }], // 오른쪽 귀판
-      ['path', { d: 'M6 14C6 7.6 10.5 3.5 16 3.5S26 7.6 26 14V20C26 24.6 21.8 28.5 16 28.5S6 24.6 6 20Z', fill: '#98A3B3' }], // 헬멧
-      ['path', { d: 'M9.2 9.4C10.2 7.2 12.2 5.6 14.4 5.1', stroke: '#DDE3EA', 'stroke-width': 1.4, 'stroke-linecap': 'round', fill: 'none' }], // 헬멧 광택
-      ['rect', { x: 15.1, y: 3.6, width: 1.8, height: 7, rx: 0.9, fill: '#6F7A8B' }], // 정수리 능선
-      ['rect', { x: 6, y: 11.2, width: 20, height: 6.2, rx: 2.6, fill: '#161A22' }], // 바이저
-      ['rect', { x: 8.6, y: 13.6, width: 14.8, height: 1.5, rx: 0.75, fill: '#4FD8FF' }], // 바이저 빛줄
-      ['path', { d: 'M10.2 19.8H21.8C21.8 23.9 19.3 26.4 16 26.4S10.2 23.9 10.2 19.8Z', fill: '#C8D0DA' }], // 턱판
-      ['rect', { x: 13.6, y: 22.3, width: 4.8, height: 1.2, rx: 0.6, fill: '#4A5363' }], // 입
-    ],
-    // 큰 안경을 낀 단발머리: 얼굴만, 옆으로 넓게 퍼진 둥근 안경(빛이 반사돼 눈은 안 보임)
-    glasses: [
-      ['path', { d: 'M16 5.8C16.4 4.2 18 3.6 19 4.2C17.6 4.4 16.9 5.1 16.6 6.2Z', fill: '#5B3A2E' }], // 삐친 머리
-      ['path', { d: 'M4 18C4 10.5 9.4 5.5 16 5.5S28 10.5 28 18V25C28 26.1 27.1 27 26 27H6C4.9 27 4 26.1 4 25Z', fill: '#5B3A2E' }], // 단발
-      ['ellipse', { cx: 16, cy: 19.5, rx: 9.2, ry: 8.4, fill: '#F7CFAF' }], // 얼굴
-      ['path', { d: 'M7 16V14.5C7 10.2 11 7.4 16 7.4S25 10.2 25 14.5V16C22.4 14.8 19.3 14.3 16 14.3S9.6 14.8 7 16Z', fill: '#5B3A2E' }], // 앞머리
-      ['ellipse', { cx: 10.8, cy: 25.6, rx: 1.4, ry: 0.8, fill: '#F29B9B', 'fill-opacity': 0.7 }], // 왼쪽 볼
-      ['ellipse', { cx: 21.2, cy: 25.6, rx: 1.4, ry: 0.8, fill: '#F29B9B', 'fill-opacity': 0.7 }], // 오른쪽 볼
-      ['path', { d: 'M14.7 25.4Q16 26.5 17.3 25.4', stroke: '#B4534A', 'stroke-width': 1, 'stroke-linecap': 'round', fill: 'none' }], // 입
-      ['circle', { cx: 10.4, cy: 19.2, r: 4.9, fill: '#DCEBFF', 'fill-opacity': 0.55, stroke: '#26324D', 'stroke-width': 0.9 }], // 왼쪽 안경알(정원)
-      ['circle', { cx: 21.6, cy: 19.2, r: 4.9, fill: '#DCEBFF', 'fill-opacity': 0.55, stroke: '#26324D', 'stroke-width': 0.9 }], // 오른쪽 안경알(정원)
-      ['rect', { x: 15, y: 18.45, width: 2, height: 0.8, rx: 0.4, fill: '#26324D' }], // 안경 코다리
-      ['path', { d: 'M7.4 19.6L10.8 16.2', stroke: '#FFFFFF', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 왼쪽 반사(굵은 줄)
-      ['path', { d: 'M9.6 21.6L12.6 18.6', stroke: '#FFFFFF', 'stroke-width': 0.8, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 왼쪽 반사(가는 줄)
-      ['path', { d: 'M18.6 19.6L22 16.2', stroke: '#FFFFFF', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 오른쪽 반사(굵은 줄)
-      ['path', { d: 'M20.8 21.6L23.8 18.6', stroke: '#FFFFFF', 'stroke-width': 0.8, 'stroke-linecap': 'round', 'stroke-opacity': 0.95 }], // 오른쪽 반사(가는 줄)
-    ],
-  };
-  const DEFAULT_AVATAR = 'robot';
-
-  /** 답변 머리 그림. 모르는 이름이면 기본 그림 */
-  function avatarIcon(kind) {
-    const svg = document.createElementNS(SVG, 'svg');
-    svg.setAttribute('viewBox', '0 0 32 32');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('class', 'ca-robot');
-    for (const [tag, attrs] of AVATARS[kind] ?? AVATARS[DEFAULT_AVATAR]) {
-      const shape = document.createElementNS(SVG, tag);
-      for (const [k, v] of Object.entries(attrs)) shape.setAttribute(k, String(v));
-      svg.append(shape);
-    }
-    return svg;
-  }
-
-  // ───────────── DOM 도우미 ─────────────
-  /** @param {string} tag @param {string} [cls] @param {string} [text] @returns {HTMLElement} */
-  function el(tag, cls, text) {
-    const e = document.createElement(tag);
-    if (cls) e.className = cls;
-    if (text !== undefined) e.textContent = text;
-    return e;
-  }
-
-  /**
-   * @param {string} cls @param {string} [label] @param {string} [iconName] @param {string} [title]
-   * @returns {HTMLButtonElement}
-   */
-  function button(cls, label, iconName, title) {
-    const b = /** @type {HTMLButtonElement} */ (el('button', cls));
-    b.type = 'button';
-    if (iconName) b.append(icon(iconName));
-    if (label !== undefined) b.append(el('span', 'ca-btn-label', label));
-    if (title) {
-      b.title = title;
-      b.setAttribute('aria-label', title);
-    }
-    return b;
-  }
-
-  /** 클립보드 복사는 호스트에 맡긴다(웹뷰마다 권한이 달라서). @param {string} text */
-  function copyText(text) {
-    if (host.kind === 'none') void navigator.clipboard?.writeText(text);
-    else host.post({ type: 'copy', text });
-  }
+  // ───────────── 공용 조각(panel-kit.js) ─────────────
+  // 호스트 연결(VS Code·이클립스·미리보기), 아이콘·답변 머리 그림, DOM 도우미. 규격: docs/webview-protocol.md
+  const kit = w.CodeAgentPanelKit.create();
+  const { host, SVG, icon, avatarIcon, isAvatar, DEFAULT_AVATAR, el, button, copyText, appendPathLabel, compact } = kit;
 
   const mdOptions = {
     onLink: (/** @type {string} */ href) => host.post({ type: 'openLink', url: href }),
@@ -364,7 +215,7 @@
     emptyTitle: '무엇을 도와드릴까요?',
     /** 답변 머리의 이름. 비면 DEFAULT_AGENT_NAME (호스트가 agent 메시지로 바꿈) */
     agentName: '',
-    /** 답변 머리의 그림 이름(AVATARS의 키) */
+    /** 답변 머리의 그림 이름(panel-kit.js AVATARS의 키) */
     agentAvatar: DEFAULT_AVATAR,
     emptyText: '워크스페이스 코드를 찾아보고 고칠 내용을 제안합니다. 읽기 전용 파일은 체크아웃한 뒤에 반영합니다.',
   };
@@ -778,153 +629,10 @@
     }
   }
 
-  // ───────────── 수정 내용(diff) ─────────────
-  // 화면에 처음 보여 줄 줄 수. 넘으면 'N줄 더 보기'로 접는다.
-  const DIFF_SHOW = 12;
-  const DIFF_COLLAPSE_OVER = 18;
-
-  /** +3 −1 @param {any} d @param {string} cls */
-  function diffStat(d, cls) {
-    const s = el('span', cls);
-    if (d.added) s.append(el('span', 'ca-add', `+${d.added}`));
-    if (d.removed) s.append(el('span', 'ca-del', `−${d.removed}`));
-    return s;
-  }
-
-  /**
-   * 파일 하나의 수정 내용 카드. 줄은 파일 확장자로 고른 언어로 칠하고(모르면 내용으로 추정),
-   * 짝을 이룬 -/+ 줄에서 바뀐 글자는 진하게 표시한다.
-   * @param {{path: string, added: number, removed: number, truncated: boolean, isNew?: boolean, pending?: boolean,
-   *   deleted?: boolean, saved?: boolean,
-   *   hunks: {a: number, b: number, lines: {k: string, s: string, a?: number, b?: number, m?: [number, number]}[]}[]}} d
-   */
-  function renderDiff(d) {
-    const card = el('div', `ca-diff${d.pending ? ' ca-diff-pending' : ''}`);
-    const head = el('div', 'ca-diff-head');
-    const firstChange = d.hunks.flatMap((h) => h.lines).find((l) => l.k !== ' ');
-    const file = button('ca-diff-file', undefined, d.deleted ? 'trash' : 'file', `${d.path} 열기`);
-    appendPathLabel(file, d.path, undefined, 'ca-diff-name', 'ca-diff-dir');
-    file.addEventListener('click', () => host.post({ type: 'openFile', path: d.path, line: firstChange?.b ?? firstChange?.a }));
-    head.append(file, diffStat(d, 'ca-diff-stat'));
-    if (d.isNew) head.append(el('span', 'ca-badge', '새 파일'));
-    if (d.saved) {
-      const b = el('span', 'ca-badge ca-badge-ok', '저장함');
-      b.title = '작업 모드가 자동이라 반영하고 저장까지 했습니다';
-      head.append(b);
-    }
-    if (d.pending) {
-      const b = el('span', 'ca-badge ca-badge-warn', d.deleted ? '삭제 제안' : '제안');
-      b.title = d.deleted
-        ? '파일은 그대로 두고 변경 세트에 삭제 제안으로 쌓았습니다. 변경 세트에서 적용해야 지워집니다'
-        : '파일에는 반영하지 않고 변경 세트에 제안으로 쌓았습니다. 변경 세트에서 적용해야 반영됩니다';
-      head.append(b);
-    }
-    const cmp = button('ca-text-btn', '비교', undefined, '파일 전체를 비교 화면으로 열기');
-    cmp.addEventListener('click', () => host.post({ type: 'diff', rel: d.path }));
-    head.append(cmp);
-
-    const lang = diffLanguage(d);
-    const body = el('div', 'ca-diff-body');
-    const rows = el('div', 'ca-diff-lines');
-    const widest = Math.max(1, ...d.hunks.flatMap((h) => h.lines.map((l) => l.b ?? l.a ?? 0)));
-    rows.style.setProperty('--ca-num-w', `${String(widest).length}ch`);
-    const total = d.hunks.reduce((n, h) => n + h.lines.length, 0);
-    const collapse = total > DIFF_COLLAPSE_OVER;
-    let shown = 0;
-    d.hunks.forEach((hk, idx) => {
-      if (idx > 0) {
-        const sep = el('div', 'ca-dl ca-dl-sep');
-        sep.append(el('span', 'ca-dl-num'), el('span', 'ca-dl-sign'), el('span', 'ca-dl-code', '⋯'));
-        if (collapse && shown >= DIFF_SHOW) sep.classList.add('ca-dl-more');
-        rows.append(sep);
-      }
-      const toks = hunkTokens(hk.lines, lang);
-      hk.lines.forEach((l, k) => {
-        const kind = l.k === '+' ? 'add' : l.k === '-' ? 'del' : 'ctx';
-        const row = el('div', `ca-dl ca-dl-${kind}`);
-        const code = el('span', 'ca-dl-code');
-        paintLine(code, toks[k], l.m);
-        row.append(el('span', 'ca-dl-num', String((l.k === '-' ? l.a : l.b) ?? '')), el('span', 'ca-dl-sign', l.k === ' ' ? '' : l.k), code);
-        if (collapse && shown >= DIFF_SHOW) row.classList.add('ca-dl-more');
-        shown++;
-        rows.append(row);
-      });
-    });
-    body.append(rows);
-    card.append(head, body);
-    if (collapse) {
-      const rest = total - DIFF_SHOW;
-      const more = button('ca-diff-toggle', `${rest}줄 더 보기`, 'chevron');
-      more.addEventListener('click', () => {
-        const open = card.classList.toggle('ca-open');
-        /** @type {HTMLElement} */ (more.querySelector('.ca-btn-label')).textContent = open ? '접기' : `${rest}줄 더 보기`;
-      });
-      card.append(more);
-    }
-    if (d.truncated) card.append(el('div', 'ca-diff-note', '변경이 커서 앞부분만 보여 줍니다. 전체는 비교를 누르세요.'));
-    return card;
-  }
-
-  /** 파일 확장자로 언어를 고르고, 모르면 고친 뒤 내용으로 추정한다. @param {any} d */
-  function diffLanguage(d) {
-    if (!HL) return null;
-    const byPath = HL.fromPath(d.path);
-    if (byPath) return byPath;
-    const after = d.hunks.flatMap((/** @type {any} */ h) => h.lines.filter((/** @type {any} */ l) => l.k !== '-').map((/** @type {any} */ l) => l.s));
-    return HL.guess(after.join('\n'));
-  }
-
-  /**
-   * 묶음 하나의 줄들을 칠한다. 고치기 전 줄(' ', '-')과 고친 뒤 줄(' ', '+')을 각각 이어서 칠해야
-   * 여러 줄 주석·문자열이 맞게 칠해진다.
-   * @param {{k: string, s: string}[]} lines @param {string | null} lang
-   * @returns {{t: string | null, v: string}[][]}
-   */
-  function hunkTokens(lines, lang) {
-    if (!HL || !lang || lang === 'text') return lines.map((l) => [{ t: null, v: l.s }]);
-    const side = (/** @type {string} */ skip) =>
-      HL.splitLines(HL.tokenize(lines.filter((l) => l.k !== skip).map((l) => l.s).join('\n'), lang));
-    const before = side('+');
-    const after = side('-');
-    let bi = 0;
-    let ai = 0;
-    return lines.map((l) => {
-      if (l.k === '-') return before[bi++] ?? [];
-      if (l.k === '+') return after[ai++] ?? [];
-      bi++;
-      return after[ai++] ?? [];
-    });
-  }
-
-  /**
-   * 토큰을 그리면서 [시작, 끝) 범위는 진하게 감싼다.
-   * @param {HTMLElement} target @param {{t: string | null, v: string}[]} tokens @param {[number, number] | undefined} mark
-   */
-  function paintLine(target, tokens, mark) {
-    const marked = mark && mark[1] > mark[0] ? mark : null;
-    let off = 0;
-    for (const tk of tokens) {
-      const start = off;
-      const end = off + tk.v.length;
-      off = end;
-      const cuts = new Set([start, end]);
-      if (marked) for (const c of marked) if (c > start && c < end) cuts.add(c);
-      const pts = [...cuts].sort((x, y) => x - y);
-      for (let k = 0; k < pts.length - 1; k++) {
-        const a = pts[k];
-        const b = pts[k + 1];
-        const text = tk.v.slice(a - start, b - start);
-        /** @type {Node} */
-        let node = tk.t ? el('span', `tk-${tk.t}`, text) : document.createTextNode(text);
-        if (marked && a >= marked[0] && b <= marked[1]) {
-          const m = el('span', 'ca-mark');
-          m.append(node);
-          node = m;
-        }
-        target.append(node);
-      }
-    }
-  }
+  // ───────────── 수정 내용(diff) 카드(diff-view.js) ─────────────
+  const diffView = w.CodeAgentDiffView.create(kit, HL);
+  const renderDiff = diffView.render;
+  const diffStat = diffView.stat;
 
   // ───────────── 카드(체크아웃) ─────────────
   /** @param {string} path */
@@ -1080,26 +788,6 @@
     followBottom();
   }
 
-  /**
-   * 파일 이름(굵게)과 폴더(흐리게). 이름 바꾸기면 "옛 이름 → 새 이름", 폴더가 다르면 폴더도 화살표로.
-   * @param {HTMLElement} box @param {string} path @param {string | undefined} to @param {string} nameCls @param {string} dirCls
-   */
-  function appendPathLabel(box, path, to, nameCls, dirCls) {
-    const split = (/** @type {string} */ p) => {
-      const i = p.lastIndexOf('/');
-      return { name: p.slice(i + 1), dir: i > 0 ? p.slice(0, i) : '' };
-    };
-    const a = split(path);
-    if (!to) {
-      box.append(el('span', nameCls, a.name));
-      if (a.dir) box.append(el('span', dirCls, a.dir));
-      return;
-    }
-    const b = split(to);
-    box.append(el('span', nameCls, a.name === b.name ? a.name : `${a.name} → ${b.name}`));
-    const dir = a.dir === b.dir ? a.dir : `${a.dir || '.'} → ${b.dir || '.'}`;
-    if (dir) box.append(el('span', dirCls, dir));
-  }
 
   // ───────────── 변경 세트 ─────────────
   /** @param {{status: string, isNew: boolean, suggested?: boolean, saved?: boolean, discarded?: boolean}} c */
@@ -1199,12 +887,6 @@
     ctxUsage.setAttribute('aria-label', label);
   }
 
-  function compact(n) {
-    if (!Number.isFinite(n)) return '?';
-    if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
-    if (n >= 1e3) return `${Math.round(n / 1e3)}K`;
-    return String(n);
-  }
 
   /** @type {{model: string, source: string, rate: string, toolLabels: Record<string, string>}} */
   const status = { model: '', source: '', rate: '', toolLabels: {} };
@@ -1877,276 +1559,10 @@
     followBottom();
   }
 
-  // ───────────── 실행 기록 ─────────────
-  /**
-   * @typedef {{ item: HTMLElement, row: HTMLButtonElement, meta: HTMLElement, detail: HTMLElement,
-   *   fill: ((d: HTMLElement) => void) | null, filled: boolean }} RlRow
-   */
-  const runlog = {
-    view: 'chat',
-    id: '',
-    /** @type {Map<number, RlRow>} */ requests: new Map(),
-    /** @type {Map<string, RlRow & {args: string, result?: string, isError?: boolean, ms?: number}>} */ tools: new Map(),
-    /** @type {Map<number, HTMLElement>} */ turnMeta: new Map(),
-    stats: { requests: 0, input: 0, cached: 0, output: 0, tools: 0 },
-    stick: true,
-  };
-
-  const ROLE_LABEL = { system: '시스템', user: '사용자', assistant: '어시스턴트', tool: '툴 결과' };
-  const OUTCOME = { done: '끝남', aborted: '중단', max_iterations: '반복 상한', error: '오류' };
-
-  /** @param {number} ms */
-  function dur(ms) {
-    return ms < 1000 ? `${ms}ms` : `${(ms / 1000).toFixed(ms < 10000 ? 1 : 0)}초`;
-  }
-
-  /** @param {number} t */
-  function clock(t) {
-    const d = new Date(t);
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
-  }
-
-  /** @param {string} raw */
-  function pretty(raw) {
-    try {
-      return JSON.stringify(JSON.parse(raw), null, 2);
-    } catch {
-      return raw;
-    }
-  }
-
-  /** 펼치면 보이는 글 상자(복사 단추 포함). @param {string} title @param {string} text @param {string} [cls] */
-  function rlBlock(title, text, cls) {
-    const box = el('div', `ca-rl-block${cls ? ` ${cls}` : ''}`);
-    const head = el('div', 'ca-rl-block-head');
-    const copy = button('ca-text-btn', '복사', undefined, `${title} 복사`);
-    copy.addEventListener('click', () => copyText(text));
-    head.append(el('span', 'ca-rl-block-title', title), el('span', 'ca-rl-size', `${text.length.toLocaleString()}자`), copy);
-    box.append(head, el('pre', 'ca-rl-pre', text || '(빈 글)'));
-    return box;
-  }
-
-  /**
-   * 목록 한 줄. 누르면 아래로 펼쳐진다. fill은 처음 펼칠 때 한 번 부른다.
-   * @param {string} kind @param {string} label @param {string} text @param {((d: HTMLElement) => void) | null} fill
-   * @returns {RlRow}
-   */
-  function rlRow(kind, label, text, fill) {
-    const item = el('div', `ca-rl-item ca-rl-${kind}`);
-    item.setAttribute('role', 'listitem');
-    const row = /** @type {HTMLButtonElement} */ (el('button', 'ca-rl-row'));
-    row.type = 'button';
-    row.setAttribute('aria-expanded', 'false');
-    const meta = el('span', 'ca-rl-meta');
-    row.append(el('span', 'ca-rl-badge', label), el('span', 'ca-rl-text', text.replace(/\s+/g, ' ').trim() || '(빈 글)'), meta);
-    const detail = el('div', 'ca-rl-detail');
-    detail.hidden = true;
-    item.append(row, detail);
-    /** @type {RlRow} */
-    const r = { item, row, meta, detail, fill, filled: false };
-    row.addEventListener('click', () => {
-      const open = detail.hidden;
-      if (open && !r.filled && r.fill) {
-        r.filled = true;
-        r.fill(detail);
-      }
-      detail.hidden = !open;
-      row.setAttribute('aria-expanded', String(open));
-    });
-    rlList.append(item);
-    return r;
-  }
-
-  function rlReset() {
-    rlList.replaceChildren();
-    runlog.requests.clear();
-    runlog.tools.clear();
-    runlog.turnMeta.clear();
-    runlog.stats = { requests: 0, input: 0, cached: 0, output: 0, tools: 0 };
-    runlog.stick = true;
-  }
-
-  function rlRenderSummary() {
-    const s = runlog.stats;
-    if (!rlList.childElementCount) {
-      rlSummary.textContent = '';
-      rlList.replaceChildren(
-        el('p', 'ca-rl-empty', '아직 기록이 없습니다. 질문하면 모델에 보낸 요청과 받은 응답, 툴 실행이 여기에 순서대로 쌓입니다.'),
-      );
-      return;
-    }
-    const cache = s.input && s.cached ? ` (캐시 ${Math.round((s.cached / s.input) * 100)}%)` : '';
-    rlSummary.textContent = `모델 요청 ${s.requests}회 · 입력 ${compact(s.input)}${cache} · 출력 ${compact(s.output)} · 툴 ${s.tools}회`;
-  }
-
-  /** @param {any} e */
-  function rlAdd(e) {
-    if (!e || typeof e.k !== 'string') return;
-    rlList.querySelector('.ca-rl-empty')?.remove();
-    switch (e.k) {
-      case 'turn': {
-        const head = el('div', 'ca-rl-turn');
-        const meta = el('span', 'ca-rl-turn-meta');
-        const facts = [e.model, e.harnessVersion && `하네스 ${e.harnessVersion}`, e.skillsVersion && `스킬 ${e.skillsVersion}`].filter(Boolean);
-        head.append(el('span', 'ca-rl-turn-no', `턴 ${e.turn}`), el('span', 'ca-rl-turn-time', clock(e.t)), meta);
-        if (facts.length) head.title = facts.join(' · ');
-        rlList.append(head);
-        runlog.turnMeta.set(e.turn, meta);
-        const sent = String(e.sent ?? '');
-        rlRow('user', '사용자', String(e.text ?? ''), (d) =>
-          d.append(rlBlock(sent === e.text ? '보낸 질문' : '보낸 질문(현재 파일 정보 포함)', sent)),
-        );
-        break;
-      }
-      case 'request': {
-        const info = [`메시지 ${e.total}개`, `새로 ${e.added}개`, e.tools ? `툴 정의 ${e.tools}개` : ''].filter(Boolean).join(' · ');
-        const r = rlRow('request', '요청', `#${e.n} · ${info}`, (d) => {
-          d.replaceChildren(el('p', 'ca-rl-loading', '프롬프트를 불러오는 중…'));
-          host.post({ type: 'runLogRequest', id: runlog.id, n: e.n });
-        });
-        r.meta.textContent = '응답 기다리는 중…';
-        runlog.requests.set(e.n, r);
-        runlog.stats.requests++;
-        break;
-      }
-      case 'response': {
-        const req = runlog.requests.get(e.n);
-        const u = e.usage ?? {};
-        if (req) {
-          const parts = [dur(e.ms)];
-          if (u.prompt_tokens !== undefined) {
-            const cached = u.prompt_tokens_details?.cached_tokens;
-            parts.push(`입력 ${u.prompt_tokens.toLocaleString()}${cached ? ` (캐시 ${cached.toLocaleString()})` : ''}`);
-          }
-          if (u.completion_tokens !== undefined) parts.push(`출력 ${u.completion_tokens.toLocaleString()}`);
-          req.meta.textContent = parts.join(' · ');
-        }
-        runlog.stats.input += u.prompt_tokens ?? 0;
-        runlog.stats.cached += u.prompt_tokens_details?.cached_tokens ?? 0;
-        runlog.stats.output += u.completion_tokens ?? 0;
-        if (e.error) {
-          const err = String(e.error);
-          rlRow('error', '오류', err, (d) => d.append(rlBlock('오류', err)));
-          break;
-        }
-        const content = String(e.content ?? '');
-        if (content) rlRow('assistant', '어시스턴트', content, (d) => d.append(rlBlock('응답 글', content)));
-        for (const c of Array.isArray(e.toolCalls) ? e.toolCalls : []) {
-          const name = String(c?.function?.name ?? '');
-          const args = String(c?.function?.arguments ?? '');
-          const id = String(c?.id ?? '');
-          /** @type {any} */
-          let r;
-          r = rlRow('tool', '도구', `${name} ${args}`, (d) => rlFillTool(r, d));
-          r.args = args;
-          r.name = name;
-          r.meta.textContent = '실행 전';
-          runlog.tools.set(id, r);
-        }
-        break;
-      }
-      case 'tool': {
-        const r = runlog.tools.get(String(e.id));
-        runlog.stats.tools++;
-        if (!r) break;
-        r.result = String(e.result ?? '');
-        r.isError = e.isError === true;
-        r.ms = e.ms;
-        r.meta.textContent = `${dur(e.ms)}${r.isError ? ' · 오류' : ''}`;
-        r.item.classList.toggle('ca-rl-failed', r.isError);
-        if (r.filled) rlFillTool(r, r.detail);
-        break;
-      }
-      case 'end': {
-        const meta = runlog.turnMeta.get(e.turn);
-        // @ts-ignore
-        if (meta) meta.textContent = `${dur(e.ms)} · ${OUTCOME[e.outcome] ?? e.outcome}`;
-        for (const r of runlog.tools.values()) if (r.result === undefined && r.meta.textContent === '실행 전') r.meta.textContent = '실행하지 않음';
-        for (const r of runlog.requests.values()) if (r.meta.textContent === '응답 기다리는 중…') r.meta.textContent = '응답 없음';
-        break;
-      }
-    }
-    rlRenderSummary();
-    if (runlog.stick) rlList.scrollTop = rlList.scrollHeight;
-  }
-
-  /** @param {any} r @param {HTMLElement} d */
-  function rlFillTool(r, d) {
-    d.replaceChildren(rlBlock(`${r.name} 인자`, pretty(r.args)));
-    if (r.result !== undefined) d.append(rlBlock(r.isError ? '결과(오류)' : '결과(모델에게 돌려준 글)', r.result, r.isError ? 'ca-rl-block-error' : ''));
-    else d.append(el('p', 'ca-rl-loading', '아직 결과가 없습니다.'));
-  }
-
-  /** 요청 하나의 전체 프롬프트. 이전 요청과 같은 메시지는 묶어 접는다. @param {any} m */
-  function rlShowRequest(m) {
-    const r = runlog.requests.get(m.n);
-    if (!r) return;
-    const d = r.detail;
-    if (m.missing || !Array.isArray(m.messages)) {
-      d.replaceChildren(el('p', 'ca-rl-loading', '이 요청의 기록을 찾지 못했습니다.'));
-      return;
-    }
-    /** @type {any[]} */
-    const messages = m.messages;
-    /** @type {boolean[]} */
-    const fresh = Array.isArray(m.fresh) ? m.fresh : messages.map(() => true);
-    const json = JSON.stringify({ messages, tools: m.tools ?? [] }, null, 2);
-    const bar = el('div', 'ca-rl-req-bar');
-    const copy = button('ca-text-btn', '요청 JSON 복사', 'copy', '보낸 messages와 tools를 JSON으로 복사');
-    copy.addEventListener('click', () => copyText(json));
-    bar.append(
-      el('span', 'ca-rl-size', `메시지 ${messages.length}개 · ${json.length.toLocaleString()}자 · 이전 요청과 같음 ${fresh.filter((x) => !x).length}개`),
-      copy,
-    );
-    d.replaceChildren(bar);
-
-    /** @param {any} msg @param {number} i */
-    const block = (msg, i) => {
-      // @ts-ignore
-      const role = ROLE_LABEL[msg.role] ?? msg.role;
-      let text = typeof msg.content === 'string' ? msg.content : '';
-      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-        const calls = msg.tool_calls.map((/** @type {any} */ c) => `→ ${c.function?.name}(${c.function?.arguments ?? ''})`).join('\n');
-        text = text ? `${text}\n\n${calls}` : calls;
-      }
-      const title = `${i + 1}. ${role}${msg.role === 'tool' ? ` · ${msg.tool_call_id}` : ''}`;
-      return rlBlock(title, text, `ca-rl-msg ca-rl-msg-${msg.role}`);
-    };
-
-    // 툴 정의는 요청 본문에서는 messages와 따로 가지만, 서버가 모델 입력을 만들 때 대개 시스템 프롬프트 앞쪽에 넣는다.
-    // 그래서 모델이 보는 순서대로 메시지보다 먼저 보여 준다.
-    if (Array.isArray(m.tools) && m.tools.length) {
-      const tools = /** @type {HTMLDetailsElement} */ (el('details', 'ca-rl-same'));
-      tools.append(el('summary', '', `툴 정의 ${m.tools.length}개 (요청마다 똑같이 보냄)`));
-      tools.addEventListener('toggle', () => {
-        if (tools.open && tools.childElementCount === 1) {
-          for (const t of m.tools) {
-            tools.append(rlBlock(String(t.function?.name ?? ''), JSON.stringify(t.function ?? t, null, 2), 'ca-rl-msg'));
-          }
-        }
-      });
-      d.append(tools);
-    }
-    let i = 0;
-    while (i < messages.length) {
-      if (fresh[i]) {
-        d.append(block(messages[i], i));
-        i++;
-        continue;
-      }
-      const start = i;
-      while (i < messages.length && !fresh[i]) i++;
-      const group = /** @type {HTMLDetailsElement} */ (el('details', 'ca-rl-same'));
-      const sum = el('summary', '', `${start + 1}–${i}번: 이전 요청과 같은 메시지 ${i - start}개`);
-      group.append(sum);
-      const from = start;
-      const to = i;
-      group.addEventListener('toggle', () => {
-        if (group.open && group.childElementCount === 1) for (let k = from; k < to; k++) group.append(block(messages[k], k));
-      });
-      d.append(group);
-    }
-  }
+  // ───────────── 실행 기록(run-log.js) ─────────────
+  const rl = w.CodeAgentRunLog.create(kit, rlList, rlSummary);
+  /** 지금 보이는 탭 */
+  const runlog = { view: 'chat' };
 
   /** @param {'chat' | 'runlog'} view @param {boolean} [focus] */
   function showView(view, focus) {
@@ -2160,7 +1576,7 @@
     }
     if (view === 'runlog') {
       closeSessions(false);
-      rlReset();
+      rl.reset();
       rlList.replaceChildren(el('p', 'ca-rl-loading', '불러오는 중…'));
       host.post({ type: 'runLog' });
       if (focus) runTab.focus();
@@ -2182,7 +1598,7 @@
     }
   });
   rlList.addEventListener('scroll', () => {
-    runlog.stick = rlList.scrollHeight - rlList.scrollTop - rlList.clientHeight < 40;
+    rl.stick = rlList.scrollHeight - rlList.scrollTop - rlList.clientHeight < 40;
   });
   chatTab.setAttribute('aria-selected', 'true');
   runTab.setAttribute('aria-selected', 'false');
@@ -2308,7 +1724,7 @@
       case 'agent':
         // 이미 그린 답변의 이름·그림도 바꾼다.
         state.agentName = typeof m.name === 'string' ? m.name.trim().slice(0, 40) : '';
-        state.agentAvatar = typeof m.avatar === 'string' && Object.hasOwn(AVATARS, m.avatar) ? m.avatar : DEFAULT_AVATAR;
+        state.agentAvatar = isAvatar(m.avatar) ? m.avatar : DEFAULT_AVATAR;
         for (const n of log.querySelectorAll('.ca-agent-name')) n.textContent = agentName();
         for (const n of log.querySelectorAll('.ca-avatar, .ca-empty-mark')) n.replaceChildren(avatarIcon(state.agentAvatar));
         break;
@@ -2342,17 +1758,17 @@
         break;
       case 'runLog':
         if (runlog.view !== 'runlog') break;
-        runlog.id = String(m.id ?? '');
-        rlReset();
-        for (const e of Array.isArray(m.events) ? m.events : []) rlAdd(e);
-        rlRenderSummary();
+        rl.id = String(m.id ?? '');
+        rl.reset();
+        for (const e of Array.isArray(m.events) ? m.events : []) rl.add(e);
+        rl.renderSummary();
         rlList.scrollTop = rlList.scrollHeight;
         break;
       case 'runEvent':
-        if (runlog.view === 'runlog' && m.id === runlog.id) rlAdd(m.event);
+        if (runlog.view === 'runlog' && m.id === rl.id) rl.add(m.event);
         break;
       case 'runLogRequest':
-        if (m.id === runlog.id) rlShowRequest(m);
+        if (m.id === rl.id) rl.showRequest(m);
         break;
       case 'sessionList':
         sessions.items = Array.isArray(m.items)

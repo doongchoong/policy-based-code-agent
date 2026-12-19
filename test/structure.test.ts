@@ -59,11 +59,26 @@ test('MessageRouter: 이름별로 보내고, 모르는 메시지·잘못된 모�
   assert.throws(() => router.on('a', () => undefined), /겹칩니다: a/);
 });
 
+/** 패널 스크립트 목록(src/vsc/chat/panelPort.ts의 PANEL_SCRIPTS). 그 파일은 vscode를 가져와 여기서 실행할 수 없어 글로 읽는다. */
+const PANEL_SCRIPTS: string[] = JSON.parse(
+  (fs.readFileSync(path.join(__dirname, '../..', 'src/vsc/chat/panelPort.ts'), 'utf8').match(/PANEL_SCRIPTS = (\[[^\]]+\])/)?.[1] ?? '[]').replace(/'/g, '"'),
+);
+
+test('패널 스크립트는 웹뷰·미리보기·규격 문서가 같은 순서로 싣는다', () => {
+  const root = path.join(__dirname, '../..');
+  assert.equal(PANEL_SCRIPTS.at(-1), 'chat.js');
+  for (const f of PANEL_SCRIPTS) assert.ok(fs.existsSync(path.join(root, 'media', f)), f);
+  const order = (text: string) => [...text.matchAll(/<script[^>]*src="(?:\.\.\/media\/)?([\w-]+\.js)"/g)].map((m) => m[1]);
+  assert.deepEqual(order(fs.readFileSync(path.join(root, 'scripts/webview-panel.html'), 'utf8')), PANEL_SCRIPTS);
+  assert.deepEqual(order(fs.readFileSync(path.join(root, 'docs/webview-protocol.md'), 'utf8')), PANEL_SCRIPTS);
+});
+
 test('패널이 보내는 메시지는 모두 규격 문서의 "화면 → 호스트" 표에 있다', () => {
   const root = path.join(__dirname, '../..');
   const documented = new Set(panelToHostTypes(root));
-  const js = fs.readFileSync(path.join(root, 'media/chat.js'), 'utf8');
+  const js = PANEL_SCRIPTS.map((f) => fs.readFileSync(path.join(root, 'media', f), 'utf8')).join('\n');
   const sent = [...js.matchAll(/host\.post\(\{ type: '([a-zA-Z]+)'/g)].map((m) => m[1]);
+  assert.ok(sent.includes('runLogRequest') && sent.includes('copy'), '나눈 스크립트(run-log.js·panel-kit.js)도 읽어야 함');
   // 오류 카드 버튼은 호스트가 정한 action(newChat·openSettings·setToken)을 그대로 보낸다.
   sent.push('newChat', 'openSettings', 'setToken');
   for (const t of sent) assert.ok(documented.has(t), `문서에 없는 메시지: ${t}`);
