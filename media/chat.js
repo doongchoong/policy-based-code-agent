@@ -64,7 +64,7 @@
     tool: ['M9.8 3.2a3 3 0 0 0 3 4.1l-5.5 5.5a1.5 1.5 0 0 1-2.1-2.1l5.5-5.5a3 3 0 0 0-.9-2Z'],
     book: ['M3 3.2h4a1.5 1.5 0 0 1 1 .4v9.6a1.5 1.5 0 0 0-1-.4H3Z', 'M13 3.2H9a1.5 1.5 0 0 0-1 .4v9.6a1.5 1.5 0 0 1 1-.4h4Z'],
     plug: ['M6 2.5v3', 'M10 2.5v3', 'M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0Z', 'M8 11.5v2'],
-    clip: ['M12.5 7.2 7.6 12.1a3 3 0 0 1-4.3-4.3l5.3-5.3a2 2 0 0 1 2.9 2.9L6.2 10.7a1 1 0 0 1-1.4-1.4l4.6-4.6'],
+    at: ['M8 10.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6Z', 'M10.3 5.9v3.2a1.6 1.6 0 0 0 3.2 0V8a5.5 5.5 0 1 0-2.2 4.4'],
     circle: ['M8 12.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Z'],
     dot: ['M8 12.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9Z', 'M8 9.6a1.6 1.6 0 1 0 0-3.2 1.6 1.6 0 0 0 0 3.2Z'],
   };
@@ -271,8 +271,8 @@
   compressBtn.setAttribute('role', 'switch');
   compressBtn.hidden = true;
   compressBtn.append(el('span', 'ca-switch'), el('span', 'ca-compress-label', '대화 압축'));
-  // @ 파일 첨부. 누르면 입력창에 @를 넣고 고르기 목록을 연다.
-  const attachBtn = button('ca-attach', undefined, 'clip', '파일 첨부 (@)');
+  // @ 파일 참조. 누르면 입력창에 @를 넣고 워크스페이스 파일 고르기 목록을 연다(업로드가 아니라 내용을 질문에 붙인다).
+  const attachBtn = button('ca-attach', undefined, 'at', '파일 참조 (@)');
   // 컨텍스트 사용량: 지금 대화가 모델 컨텍스트를 몇 % 쓰는지. 호스트가 contextUsage를 보내야 나타난다.
   const ctxUsage = el('span', 'ca-ctx-usage');
   ctxUsage.hidden = true;
@@ -308,7 +308,7 @@
   const picker = el('div', 'ca-picker');
   picker.hidden = true;
   picker.setAttribute('role', 'listbox');
-  picker.setAttribute('aria-label', '첨부할 파일');
+  picker.setAttribute('aria-label', '참조할 파일');
   // 첨부한 파일 칩
   const attachRow = el('span', 'ca-attach-list');
   // 지금 보고 있는 파일. 질문과 함께 보내고, ×로 이번 질문에서만 뺀다.
@@ -462,7 +462,7 @@
       row.append(bubble);
     }
     for (const p of Array.isArray(attachments) ? attachments.filter((x) => typeof x === 'string') : []) {
-      const tag = button('ca-user-ctx', undefined, 'clip', `${p} 열기`);
+      const tag = button('ca-user-ctx', undefined, 'at', `${p} 열기`);
       tag.title = `첨부한 파일: ${p}`;
       tag.append(el('span', 'ca-ctx-name', p.slice(p.lastIndexOf('/') + 1)));
       tag.addEventListener('click', () => host.post({ type: 'openFile', path: p, line: 1 }));
@@ -1515,7 +1515,7 @@
           renderContext();
           input.focus();
         });
-        chip.append(icon('clip'), el('span', 'ca-ctx-name', p.slice(p.lastIndexOf('/') + 1)), rm);
+        chip.append(icon('at'), el('span', 'ca-ctx-name', p.slice(p.lastIndexOf('/') + 1)), rm);
         return chip;
       }),
     );
