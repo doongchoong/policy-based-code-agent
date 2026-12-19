@@ -41,12 +41,14 @@ export function readEditorContext(editor: vscode.TextEditor | undefined, guard: 
     line: sel.active.line + 1,
     ...(doc.isDirty ? { dirty: true } : {}),
   };
-  if (!sel.isEmpty) {
-    // 줄 전체를 고르면 끝이 다음 줄 0번째 칸에 걸린다. 그 줄은 선택에 넣지 않는다.
-    const endLine = sel.end.character === 0 && sel.end.line > sel.start.line ? sel.end.line : sel.end.line + 1;
-    ctx.selection = { start: sel.start.line + 1, end: endLine, text: doc.getText(sel) };
-  }
+  if (!sel.isEmpty) ctx.selection = { ...selectionLines(sel), text: doc.getText(sel) };
   return ctx;
+}
+
+/** 선택 → 줄 범위(1부터, 끝 포함). 줄 전체를 고르면 끝이 다음 줄 0번째 칸에 걸리는데, 그 줄은 넣지 않는다. */
+export function selectionLines(sel: vscode.Selection): { start: number; end: number } {
+  const end = sel.end.character === 0 && sel.end.line > sel.start.line ? sel.end.line : sel.end.line + 1;
+  return { start: sel.start.line + 1, end };
 }
 
 /** 이미 만든 현재 정보를 다른 경로 검사(원격 설정의 blockedPaths 반영)로 다시 확인한다. */

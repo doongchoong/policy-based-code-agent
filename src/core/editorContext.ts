@@ -9,8 +9,8 @@ export interface EditorContext {
   language?: string;
   /** 커서 줄(1부터) */
   line: number;
-  /** 선택이 있으면 선택한 줄 범위(1부터, 끝 포함)와 글 */
-  selection?: { start: number; end: number; text: string };
+  /** 선택이 있으면 선택한 줄 범위(1부터, 끝 포함)와 글. attached면 같은 줄을 첨부로도 붙여서 글은 보내지 않는다. */
+  selection?: { start: number; end: number; text: string; attached?: boolean };
   /** 저장하지 않은 수정이 있는지 */
   dirty?: boolean;
 }
@@ -76,12 +76,12 @@ export function formatEditorContext(c: EditorContext): string {
     `- 파일: ${c.path}${lang ? ` (${lang})` : ''}`,
   ];
   if (hasSelection(c)) {
-    lines.push(`- 선택: ${range(c.selection.start, c.selection.end)}`);
+    lines.push(`- 선택: ${range(c.selection.start, c.selection.end)}${c.selection.attached ? ' (내용은 아래 [첨부 파일]에 있습니다)' : ''}`);
   } else {
     lines.push(`- 커서: ${c.line}줄`);
   }
   if (c.dirty) lines.push('- 저장하지 않은 수정이 있습니다.');
-  if (hasSelection(c)) {
+  if (hasSelection(c) && !c.selection.attached) {
     const clip = clipSelection(c.selection.text);
     const f = fence(clip.text);
     lines.push('', `선택한 부분:`, `${f}${lang}`, clip.text, f);

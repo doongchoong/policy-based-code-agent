@@ -58,7 +58,7 @@
       "type": "string"
     },
     "sessionHeader": {
-      "description": "대화 ID를 실어 보낼 헤더 이름. 빈 글은 주지 않은 것으로 본다.",
+      "description": "대화 ID 헤더의 이름. 확장이 대화마다 만든 ID를 이 이름의 헤더로 모델·스킬·MCP 요청에 싣는다. 빈 글은 주지 않은 것으로 본다.",
       "type": "string"
     },
     "maxIterations": {

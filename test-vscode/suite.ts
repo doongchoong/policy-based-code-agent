@@ -967,6 +967,60 @@ export async function run(): Promise<void> {
     assert.ok(q.endsWith('[질문]\n첨부 봐줘'));
   });
 
+  await test('편집기에서 붙이기: 선택은 경로·줄 범위로, 선택이 없으면 파일 전체로 붙이고, 모델에는 그 줄만 원래 줄 번호로 보낸다', async () => {
+    const waitAttach = async (): Promise<Json | undefined> => {
+      for (let i = 0; i < 100; i++) {
+        const m = posted.find((x) => x.type === 'attach');
+        if (m) return m;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      return undefined;
+    };
+    fs.writeFileSync(p('sel.txt'), Array.from({ length: 12 }, (_, i) => `선택 ${i + 1}`).join('\n') + '\n');
+    const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(p('sel.txt')));
+    // 두 군데를 고른다. 첫째는 줄 전체(끝이 다음 줄 0번째 칸)라 9번째 줄은 넣지 않는다.
+    editor.selections = [new vscode.Selection(6, 0, 8, 0), new vscode.Selection(2, 1, 3, 2)];
+    await api.provider.newChat();
+    posted.length = 0;
+    await vscode.commands.executeCommand('codeAgent.attachSelection');
+    const att = await waitAttach();
+    assert.deepEqual(att?.items, [
+      { path: 'sel.txt', from: 3, to: 4 },
+      { path: 'sel.txt', from: 7, to: 8 },
+    ]);
+
+    // 화면이 보내는 모양 그대로 보낸다. 현재 파일(선택 7–8줄)도 함께.
+    await vscode.window.showTextDocument(editor.document);
+    queue.push({ text: '봤음' });
+    posted.length = 0;
+    await api.provider.send('여기 봐줘', true, att?.items);
+    assert.deepEqual(posted.filter((m) => m.type === 'error' || m.type === 'notice'), []);
+    const user = posted.find((m) => m.type === 'user');
+    assert.deepEqual(user.attachments, att?.items, '말풍선에도 범위가 간다');
+    const q = requests.at(-1).messages.at(-1).content as string;
+    assert.match(q, /### sel\.txt \(3–4줄만 붙임\)\n3\t선택 3\n4\t선택 4\n\n\(12줄 중 3–4줄입니다/);
+    assert.match(q, /### sel\.txt \(7–8줄만 붙임\)\n7\t선택 7\n8\t선택 8\n/);
+    assert.doesNotMatch(q, /선택 1\n|선택 9|선택 12/, '고르지 않은 줄은 보내지 않는다');
+    // 선택한 글은 첨부로만 간다(현재 정보에는 범위만).
+    assert.match(q, /- 선택: 7–8줄 \(내용은 아래 \[첨부 파일\]에 있습니다\)/);
+    assert.equal(q.match(/선택 7/g)?.length, 1, '같은 글을 두 번 보내지 않는다');
+
+    // 선택이 없으면 파일 전체.
+    await vscode.window.showTextDocument(editor.document);
+    editor.selection = new vscode.Selection(5, 2, 5, 2);
+    posted.length = 0;
+    await vscode.commands.executeCommand('codeAgent.attachSelection');
+    assert.deepEqual((await waitAttach())?.items, [{ path: 'sel.txt' }]);
+
+    // 막힌 파일이면 붙이지 않는다(패널에 이름도 보내지 않는다).
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(p('.env')));
+    posted.length = 0;
+    await vscode.commands.executeCommand('codeAgent.attachSelection');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(!posted.some((m) => m.type === 'attach' || JSON.stringify(m).includes('.env')), JSON.stringify(posted));
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  });
+
   await test('긴 대화 자동 정리: 기준을 넘으면 바로 앞 턴은 두고 그 전 턴의 긴 툴 결과만 줄여 보낸다', async () => {
     const settings = vscode.workspace.getConfiguration('codeAgent');
     fs.writeFileSync(p('long.txt'), Array.from({ length: 80 }, (_, i) => `긴 파일 ${i + 1}번째 줄`).join('\n'));
@@ -1644,6 +1698,8 @@ export async function run(): Promise<void> {
       });
     });
     await vscode.commands.executeCommand('codeAgent.chat.focus');
+    // 앞의 시험이 이미 패널을 열었을 수 있으니 웹뷰를 다시 불러 스크립트를 처음부터 싣게 한다.
+    await vscode.commands.executeCommand('workbench.action.webview.reloadWebviewAction');
     const timeout = new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), 15000));
     assert.notEqual(await Promise.race([redrawn, timeout]), 'timeout', '패널이 ready를 보내지 않음(스크립트가 실리지 않았거나 오류)');
   });

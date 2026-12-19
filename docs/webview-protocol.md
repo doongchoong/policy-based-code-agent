@@ -85,7 +85,7 @@ void post(String json) {
 | type | 필드 | 호스트가 할 일 |
 | --- | --- | --- |
 | `ready` | | 현재 상태를 다시 보냄(`session`, `changes`, `status`, `busy`, `compression`, `agent`, `editMode`, `contextUsage`(있으면), `context`). 지금 대화에 기록이 있으면 `sessionOpened`(`past: false`)로 다시 그리게 함(웹뷰를 새로 만든 경우) |
-| `send` | `text`, `context?: boolean`, `attachments?: string[]` | 질문 처리 시작. `context`가 `false`가 아니면 지금 보고 있는 파일을 질문에 붙임(아래 "현재 파일"). `attachments`는 @로 붙인 파일 경로(아래 "파일 첨부"). **경로 검사는 호스트가 반드시 함** |
+| `send` | `text`, `context?: boolean`, `attachments?: (string \| {path, from, to})[]` | 질문 처리 시작. `context`가 `false`가 아니면 지금 보고 있는 파일을 질문에 붙임(아래 "현재 파일"). `attachments`는 @로 붙인 파일: 경로 글은 파일 전체, `{path, from, to}`는 그 줄만(아래 "파일 첨부"). **경로 검사는 호스트가 반드시 함** |
 | `fileSearch` | `query`, `id` | @ 고르기 목록. 호스트는 경로에 `query`가 들어간 파일을 찾아 `fileResults`로 보냄(빈 `query`면 열린 탭의 파일) |
 | `stop` | | 진행 중인 요청 중단 |
 | `newChat` | | 머리줄 +, 권유 카드의 버튼. 답변 중이면 멈추고 그 질문을 저장한 뒤 `cleared`, `session` 보냄. VS Code 명령 팔레트의 "새 대화"도 같은 일을 함 |
@@ -120,9 +120,10 @@ void post(String json) {
 | `sessionList` | `items: {id, title, updatedAt, turns}[]`, `current`, `enabled`, `keep?: {maxCount, maxDays}` | 대화 목록(최근 순, 오늘·어제·지난 7일·이전으로 묶음). `enabled`가 `false`면 저장이 꺼졌다고 알림 |
 | `sessionOpened` | `id`, `title`, `transcript: 메시지[]`, `past` | 화면을 비우고 `transcript`의 메시지를 차례로 다시 처리해 그대로 그림. `past`면 답하지 않은 체크아웃 카드를 끝난 것으로 표시 |
 | `turnEnd` | `ms` | 응답 마무리(복사·걸린 시간·토큰). 다시 그릴 때도 걸린 시간이 그대로 나오도록 호스트가 잰 값 |
-| `user` | `text`, `turn?`, `context?: {path, line, endLine?, selected}`, `attachments?: string[]` | 사용자 말풍선, 새 응답 묶음 시작. `context`·`attachments`가 있으면 말풍선 아래에 함께 보낸 파일(누르면 열기). `turn`(대화 기록에서 몇 번째 질문인지, 0부터)이 있으면 마우스를 올릴 때 되돌리기 버튼 |
+| `user` | `text`, `turn?`, `context?: {path, line, endLine?, selected}`, `attachments?: (string \| {path, from, to})[]` | 사용자 말풍선, 새 응답 묶음 시작. `context`·`attachments`가 있으면 말풍선 아래에 함께 보낸 파일(누르면 열기). `turn`(대화 기록에서 몇 번째 질문인지, 0부터)이 있으면 마우스를 올릴 때 되돌리기 버튼 |
 | `restoreInput` | `text` | 입력창에 글을 넣고 포커스(되돌린 질문을 고쳐 다시 보내게) |
 | `fileResults` | `id`, `query`, `items: {path}[]` | @ 고르기 목록. 화면이 마지막으로 보낸 `fileSearch`의 `id`와 같을 때만 그림 |
+| `attach` | `items: (string \| {path, from, to})[]` | 편집기에서 붙인 첨부를 입력창 위 칩으로 더함(같은 것은 한 번, 10개까지). 입력창으로 포커스. 대화 기록에 남지 않음(아래 "파일 첨부") |
 | `todos` | `items: {text, status: 'pending' \| 'in_progress' \| 'done'}[]` | 입력창 위 "할 일" 카드(진행 n/m, 접기). 빈 목록이면 숨김. 다 끝난 목록은 다음 질문 때 치움 |
 | `context` | `file: {path, line, endLine?, selected} \| null` | 입력창 위 "현재 파일" 칩. `null`이면 숨김. 선택한 글은 보내지 않음 |
 | `phase` | `text`, `subTool?`, `subArgs?` | 입력 중 표시(`…` 세 점과 문구). 빈 문자열이면 숨김. `○○ 실행 중…`은 단계 줄이 대신 보여 줌. `subTool`이 있으면 하위 에이전트가 쓰는 툴이라 "하위 에이전트 · 읽기 a.java"처럼 보임 |
@@ -221,9 +222,21 @@ void post(String json) {
 
 ### 파일 첨부 (@)
 
-- 입력창에서 `@`를 치거나 클립 버튼을 누르면 고르기 목록이 뜹니다(↑↓, Enter·Tab 고르기, Esc 닫기). 고르면 입력한 `@단어`는 지워지고 칩이 됩니다. 10개까지.
-- 호스트는 `send`의 `attachments`를 받아 워크스페이스 밖·막힌 경로를 먼저 빼고(이름도 화면에 쓰지 않음), 나머지를 읽어 질문 앞에 붙입니다(코어 `makeAttachment`, `formatAttachments`, `composeQuestion`). 형식은 `read_file`과 같은 줄 번호이고, 파일 하나가 `maxToolResultChars`를 넘으면 앞부분만 붙입니다. 읽지 못한 파일은 `notice`로 알리고 뺍니다.
-- 대화 압축 기록에는 파일 내용 없이 경로만 남깁니다(`attachmentsNote`).
+첨부는 두 가지입니다: 파일 전체(경로 글)와 줄 범위(`{path, from, to}`, 1부터, 끝 포함). 둘 다 칩으로 붙었다가, 보낼 때 호스트가 내용을 읽어 질문 앞에 넣습니다.
+
+- **고르기 목록**: 입력창에서 `@`를 치거나 `@` 버튼을 누르면 뜹니다(↑↓, Enter·Tab 고르기, Esc 닫기). 고르면 입력한 `@단어`는 지워지고 파일 전체 칩이 됩니다.
+- **편집기에서 붙이기**: 명령 `codeAgent.attachSelection`(편집기 오른쪽 클릭, ⌘⌥K·Ctrl+Alt+K).
+  - 호스트는 선택마다 줄 범위를, 선택이 없으면 파일 전체를 만들어 패널을 열고 `attach`로 보냅니다. 줄 범위는 현재 파일 정보의 선택과 같은 규칙으로 셉니다(줄 전체를 고르면 끝이 다음 줄 0번째 칸에 걸리는데, 그 줄은 넣지 않음).
+  - 디스크 파일이 아니거나 워크스페이스 밖·막힌 경로면 보내지 않고 VS Code 알림으로만 알립니다(패널에 이름도 쓰지 않음).
+  - 패널을 처음 여는 중이라 화면이 아직 `ready`를 보내지 않았으면, 다시 그리기가 끝난 뒤에 보냅니다(`PanelPort.postWhenReady`).
+  - 이클립스: 편집기 오른쪽 클릭 메뉴(`org.eclipse.ui.popupMenus` 또는 `menuContribution`)에서 `ITextSelection`의 줄로 같은 `attach`를 보내면 됩니다.
+- **화면**: 같은 첨부(같은 경로, 같은 범위)는 한 번만, 모두 합쳐 10개까지 붙입니다. 넘친 것은 화면에 알림을 띄웁니다. 칩은 `이름:시작–끝`으로 보입니다.
+- **호스트가 보낼 때**: `send`의 `attachments`에서 모양이 틀리거나 워크스페이스 밖·막힌 경로인 것을 먼저 빼고(이름도 화면에 쓰지 않음), 나머지를 읽어 질문 앞에 붙입니다(코어 `parseAttachRef`, `makeAttachment`, `formatAttachments`, `composeQuestion`).
+  - 형식은 `read_file`과 같은 줄 번호입니다. 줄 범위는 그 줄만 원래 줄 번호로 넣고 머리줄에 `(85–92줄만 붙임)`을 적습니다. 파일이 그보다 짧아졌으면 있는 데까지, 범위가 통째로 없어졌으면 그렇다고 적습니다.
+  - 내용은 보낼 때 읽습니다(저장하지 않은 편집기 내용 포함). 붙인 뒤에 파일을 고치면 줄 번호가 어긋날 수 있습니다.
+  - 첨부 하나가 `maxToolResultChars`를 넘으면 앞부분만 붙입니다. 읽지 못한 파일은 `notice`로 알리고 뺍니다.
+  - 현재 파일의 선택이 붙인 첨부 안에 들어 있으면, `[IDE 현재 정보]`에는 선택한 줄 범위만 적고 글은 넣지 않습니다(코어 `markAttachedSelection`). 같은 글을 두 번 보내지 않으려는 것입니다.
+- 대화 압축 기록에는 파일 내용 없이 이름만 남깁니다(`attachmentsNote`, 줄 범위는 `경로:시작-끝`).
 
 ### 긴 대화 자동 정리
 
@@ -256,7 +269,7 @@ void post(String json) {
 
 - **저장**: 질문이 끝날 때마다(중단·오류로 끝나도) 저장합니다. 모델에 보낸 질문이 없는 대화(설정 오류로 시작도 못 한 대화)는 남기지 않습니다. 저장소는 코어의 `SessionStore`(대화 하나가 JSON 파일 하나, 목록은 `index.json`)이고 폴더만 IDE가 정합니다. VS Code는 워크스페이스별 확장 저장 폴더(`context.storageUri`)/`sessions`입니다.
 - **저장하는 것**: 모델에 이어 보낼 기록(시스템 프롬프트는 빼고), 대화 압축으로 요약한 턴이 있는지, 화면 기록. 화면 기록은 호스트가 화면으로 보낸 메시지 중 그릴 것(`user`, `delta`(이어지는 조각은 합침), `assistantEnd`, `toolStart`, `toolEnd`, `checkout`, `checkoutResolved`, `notice`, `error`, `memory`, `turnEnd`)만 모은 것입니다(코어 `Transcript`).
-- **다시 열기**: 화면은 기록대로 다시 그리고, 다음 질문 때 시스템 프롬프트를 지금 설정(하네스·AGENTS.md·대화 압축)으로 새로 만들어 저장한 기록 앞에 붙입니다. 대화 ID가 그대로라 세션 헤더도 같은 값이 갑니다.
+- **다시 열기**: 화면은 기록대로 다시 그리고, 다음 질문 때 시스템 프롬프트를 지금 설정(하네스·AGENTS.md·대화 압축)으로 새로 만들어 저장한 기록 앞에 붙입니다. 대화 ID가 그대로라 서버에도 같은 대화 ID가 갑니다(대화 ID 헤더, `sessionHeader`).
 - **변경 세트는 대화와 상관없이** 하나입니다. 대화를 바꾸거나 지워도 적용하지 않은 제안은 그대로 남습니다.
 - **보관 기준**: `sessionKeepCount`(기본 50개), `sessionKeepDays`(기본 30일), 원격 설정(`codeAgent.configUrl`)으로 바꿀 수 있음. 개수가 0이면 저장하지 않고 저장해 둔 대화도 지웁니다(툴 결과에 코드가 들어 있으므로 정책에 맞춤). 저장한 대화는 이 PC에만 있고 어디로도 보내지 않습니다.
 - 이클립스: 같은 `SessionStore`·`Transcript`를 쓰고, 폴더만 플러그인 상태 폴더 아래 워크스페이스별로 정하면 됩니다.

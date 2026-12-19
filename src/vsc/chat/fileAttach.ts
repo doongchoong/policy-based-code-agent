@@ -1,14 +1,15 @@
 import * as vscode from 'vscode';
 import { errorText } from '../../core/async';
-import { ATTACH_MAX_FILES, makeAttachment, type Attachment } from '../../core/attachments';
+import { ATTACH_MAX_FILES, attachKey, makeAttachment, parseAttachRef, type AttachRef, type Attachment } from '../../core/attachments';
 import type { MessageRouter } from '../../core/messageRouter';
 import { PathError, type PathGuard } from '../../core/pathGuard';
 import type { ChangeSet } from '../changeSet';
+import { currentEditor, selectionLines } from '../editorContext';
 import { readTextForModel } from '../tools';
 import type { PanelPort } from './panelPort';
 import type { ChatFeature, Session } from './state';
 
-/** @첨부: 고를 파일 찾기, 화면이 보낸 경로 거르기, 질문에 붙일 내용 읽기 */
+/** @첨부: 고를 파일 찾기, 편집기의 선택 붙이기, 화면이 보낸 경로 거르기, 질문에 붙일 내용 읽기 */
 export class FileAttach implements ChatFeature {
   /** 고르기용 파일 목록(잠깐 동안 다시 쓴다) */
   private index?: { at: number; folder: string; files: string[] };
@@ -25,19 +26,22 @@ export class FileAttach implements ChatFeature {
   }
 
   /**
-   * 화면이 보낸 첨부 경로: 글자열만, 개수 상한까지. 워크스페이스 밖·막힌 경로는 이름도 쓰지 않고 뺀다.
+   * 화면이 보낸 첨부: 경로 글(파일 전체)이나 {path, from, to}(줄 범위), 개수 상한까지.
+   * 모양이 틀리거나 워크스페이스 밖·막힌 경로면 이름도 쓰지 않고 뺀다.
    * (원격 설정의 blockedPaths와 파일 읽기는 세션을 연 뒤 read가 한 번 더 확인한다.)
    */
-  pick(paths: unknown, folder: vscode.WorkspaceFolder): { list: string[]; rejected: number } {
-    const list: string[] = [];
+  pick(items: unknown, folder: vscode.WorkspaceFolder): { list: AttachRef[]; rejected: number } {
+    const list: AttachRef[] = [];
     let rejected = 0;
-    if (Array.isArray(paths)) {
+    if (Array.isArray(items)) {
       const guard = this.guardFor(folder);
-      for (const p of paths.slice(0, ATTACH_MAX_FILES)) {
+      for (const item of items.slice(0, ATTACH_MAX_FILES)) {
         try {
-          if (typeof p !== 'string') throw new PathError('경로가 아닙니다.');
-          const rel = guard.resolve(p).rel;
-          if (rel !== '.' && !list.includes(rel)) list.push(rel);
+          const ref = parseAttachRef(item);
+          if (!ref) throw new PathError('첨부 모양이 아닙니다.');
+          const rel = guard.resolve(ref.path).rel;
+          const r = { ...ref, path: rel };
+          if (rel !== '.' && !list.some((x) => attachKey(x) === attachKey(r))) list.push(r);
         } catch {
           rejected++;
         }
@@ -47,18 +51,52 @@ export class FileAttach implements ChatFeature {
   }
 
   /** 질문에 붙인 파일을 세션의 경로 검사로 읽는다. 못 읽은 파일(밖·막힘·없음·바이너리)은 알리고 뺀다. */
-  async read(paths: string[], session: Session, maxChars: number): Promise<Attachment[]> {
+  async read(refs: AttachRef[], session: Session, maxChars: number): Promise<Attachment[]> {
     const out: Attachment[] = [];
-    for (const p of paths) {
+    for (const r of refs) {
       try {
-        const { rel, text } = await readTextForModel(session.guard, this.changes, p);
-        out.push(makeAttachment(rel, text, maxChars));
+        const { rel, text } = await readTextForModel(session.guard, this.changes, r.path);
+        const range = r.from !== undefined && r.to !== undefined ? { from: r.from, to: r.to } : undefined;
+        out.push(makeAttachment(rel, text, maxChars, range));
       } catch (e) {
-        this.log.warn(`첨부를 읽지 못함: ${p}: ${errorText(e)}`);
-        this.port.notice(`첨부한 ${p}을(를) 읽지 못해 빼고 보냅니다: ${errorText(e)}`);
+        this.log.warn(`첨부를 읽지 못함: ${r.path}: ${errorText(e)}`);
+        this.port.notice(`첨부한 ${r.path}을(를) 읽지 못해 빼고 보냅니다: ${errorText(e)}`);
       }
     }
     return out;
+  }
+
+  /**
+   * 편집기 → 질문 입력의 @첨부. 선택이 있으면 선택마다 줄 범위로, 없으면 파일 전체로 붙이고 패널을 연다.
+   * 디스크 파일이 아니거나 워크스페이스 밖·막힌 경로면 붙이지 않는다(패널에 이름도 보내지 않는다).
+   * 내용은 질문을 보낼 때 읽으므로, 그 사이에 파일을 고치면 고친 내용이 간다.
+   */
+  async fromEditor(): Promise<void> {
+    const editor = currentEditor();
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!editor || !folder) {
+      void vscode.window.showInformationMessage('붙일 파일 편집기가 없습니다. 워크스페이스의 파일을 열고 다시 시도하세요.');
+      return;
+    }
+    let rel: string;
+    try {
+      const r = this.guardFor(folder).resolve(editor.document.uri.fsPath);
+      if (!r.exists || r.rel === '.') throw new PathError('없는 파일');
+      rel = r.rel;
+    } catch {
+      void vscode.window.showWarningMessage('워크스페이스 밖이거나 막힌 경로의 파일이라 에이전트에 붙이지 않습니다.');
+      return;
+    }
+    const ranges = editor.selections.filter((s) => !s.isEmpty).map(selectionLines);
+    const items: AttachRef[] = [];
+    for (const { start, end } of ranges.sort((a, b) => a.start - b.start || a.end - b.end)) {
+      const r = { path: rel, from: start, to: end };
+      if (!items.some((x) => attachKey(x) === attachKey(r))) items.push(r);
+    }
+    if (!items.length) items.push({ path: rel });
+    this.log.info(`편집기에서 첨부: ${items.map((r) => attachKey(r)).join(', ')}`);
+    await vscode.commands.executeCommand('codeAgent.chat.focus');
+    this.port.postWhenReady({ type: 'attach', items });
   }
 
   /**

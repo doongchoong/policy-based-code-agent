@@ -1,6 +1,15 @@
 import * as vscode from 'vscode';
 import { countTurns } from '../../core/agent';
-import { attachmentsNote, composeQuestion, formatAttachments, type Attachment } from '../../core/attachments';
+import {
+  attachForPanel,
+  attachmentLabel,
+  attachmentsNote,
+  composeQuestion,
+  formatAttachments,
+  markAttachedSelection,
+  type AttachRef,
+  type Attachment,
+} from '../../core/attachments';
 import { errorText } from '../../core/async';
 import { editorContextNote, formatEditorContext, summarizeEditorContext, type EditorContext } from '../../core/editorContext';
 import { buildSystemPrompt } from '../../core/harness';
@@ -161,7 +170,7 @@ export class TurnRunner implements ChatFeature {
   }
 
   /** 시작: 제목·질문 수를 정하고 질문 말풍선을 그린다. */
-  private begin(handle: TurnHandle, text: string, includeContext: boolean, attach: { list: string[]; rejected: number }): Turn {
+  private begin(handle: TurnHandle, text: string, includeContext: boolean, attach: { list: AttachRef[]; rejected: number }): Turn {
     const { port, state } = this.d;
     const convo = state.convo;
     if (!convo.title) {
@@ -186,7 +195,7 @@ export class TurnRunner implements ChatFeature {
       text,
       turn: turn.historyTurn,
       ...(ctx ? { context: summarizeEditorContext(ctx) } : {}),
-      ...(attach.list.length ? { attachments: attach.list } : {}),
+      ...(attach.list.length ? { attachments: attach.list.map(attachForPanel) } : {}),
     });
     this.d.log.info(`질문 받음 (${text.length}자${ctx ? ', 현재 파일 포함' : ''}${attach.list.length ? `, 첨부 ${attach.list.length}개` : ''})`);
     if (attach.rejected) port.notice(`워크스페이스 밖이거나 막힌 경로인 첨부 ${attach.rejected}개는 빼고 보냅니다.`);
@@ -194,7 +203,7 @@ export class TurnRunner implements ChatFeature {
   }
 
   /** 준비: 세션(첫 질문이면 만든다)·압축 설정·현재 파일 다시 확인·첨부 읽기·긴 대화 정리. 모델에 보낼 글을 돌려준다. */
-  private async prepare(turn: Turn, folder: vscode.WorkspaceFolder, attachList: string[]): Promise<{ session: Session; sent: string; historyText: string }> {
+  private async prepare(turn: Turn, folder: vscode.WorkspaceFolder, attachList: AttachRef[]): Promise<{ session: Session; sent: string; historyText: string }> {
     const { port, log, state, tokens } = this.d;
     const elapsed = () => `${Date.now() - turn.t0}ms`;
     port.post({ type: 'phase', text: '설정 확인 중…' });
@@ -237,11 +246,12 @@ export class TurnRunner implements ChatFeature {
         );
       }
     }
-    const { ctx } = turn;
+    // 편집기에서 붙인 선택이 아직 선택되어 있으면, 현재 파일 정보에는 범위만 적고 글은 첨부로만 보낸다(두 번 보내지 않게).
+    const ctx = turn.ctx && markAttachedSelection(turn.ctx, attached);
     return {
       session,
       sent: composeQuestion(turn.text, [ctx && formatEditorContext(ctx), attached.length > 0 && formatAttachments(attached)]),
-      historyText: [turn.text, ctx && editorContextNote(ctx), attached.length > 0 && attachmentsNote(attached.map((a) => a.path))]
+      historyText: [turn.text, ctx && editorContextNote(ctx), attached.length > 0 && attachmentsNote(attached.map(attachmentLabel))]
         .filter(Boolean)
         .join('\n'),
     };

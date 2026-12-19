@@ -200,8 +200,8 @@
     ctxOff: false,
     /** 대화 압축 설정(호스트가 알려 준 값) */
     compression: false,
-    /** @로 붙인 파일(워크스페이스 기준 경로) */
-    /** @type {string[]} */
+    /** @로 붙인 파일(워크스페이스 기준 경로). from·to가 있으면 그 줄만(편집기에서 선택해 붙인 것) */
+    /** @type {{path: string, from?: number, to?: number}[]} */
     attachments: [],
     /** 모델이 적은 할 일 목록 @type {{text: string, status: string}[]} */
     todos: [],
@@ -295,7 +295,7 @@
   /**
    * @param {string} text
    * @param {{path: string, line: number, endLine?: number, selected?: boolean} | undefined} [ctx] 질문과 함께 보낸 파일
-   * @param {unknown} [attachments] @로 붙인 파일 경로
+   * @param {unknown} [attachments] @로 붙인 파일(경로 글, 또는 줄 범위 {path, from, to})
    */
   function addUser(text, ctx, attachments, turnNo) {
     clearEmpty();
@@ -312,11 +312,14 @@
     } else {
       row.append(bubble);
     }
-    for (const p of Array.isArray(attachments) ? attachments.filter((x) => typeof x === 'string') : []) {
-      const tag = button('ca-user-ctx', undefined, 'at', `${p} 열기`);
-      tag.title = `첨부한 파일: ${p}`;
+    for (const a of attachList(attachments)) {
+      const p = a.path;
+      const range = attachRange(a);
+      const tag = button('ca-user-ctx', undefined, 'at', `${p}${range ? ` ${range}` : ''} 열기`);
+      tag.title = `첨부한 파일: ${p}${range ? ` (${range})` : ''}`;
       tag.append(el('span', 'ca-ctx-name', p.slice(p.lastIndexOf('/') + 1)));
-      tag.addEventListener('click', () => host.post({ type: 'openFile', path: p, line: 1 }));
+      if (a.from) tag.append(el('span', 'ca-ctx-loc', `:${a.from}${a.to !== a.from ? `–${a.to}` : ''}`));
+      tag.addEventListener('click', () => host.post({ type: 'openFile', path: p, line: a.from ?? 1 }));
       row.append(tag);
     }
     if (ctx && typeof ctx.path === 'string') {
@@ -919,7 +922,12 @@
   function submit(text) {
     const t = text.trim();
     if (!t || state.busy) return;
-    host.post({ type: 'send', text: t, context: !!state.ctxFile && !state.ctxOff, attachments: [...state.attachments] });
+    host.post({
+      type: 'send',
+      text: t,
+      context: !!state.ctxFile && !state.ctxOff,
+      attachments: state.attachments.map((a) => (a.from ? { path: a.path, from: a.from, to: a.to } : a.path)),
+    });
     state.ctxOff = false;
     state.attachments = [];
     closePicker();
@@ -1186,25 +1194,70 @@
     const end = input.selectionStart ?? pick.start;
     input.value = input.value.slice(0, pick.start) + input.value.slice(end);
     input.selectionStart = input.selectionEnd = pick.start;
-    if (!state.attachments.includes(p)) state.attachments.push(p);
+    addAttachments([{ path: p }]);
     closePicker();
     renderContext();
     autosize();
     input.focus();
   }
 
+  /**
+   * 첨부 목록 모양 맞추기: 경로 글은 파일 전체, {path, from, to}는 줄 범위. 모양이 틀린 것은 뺀다.
+   * @param {unknown} list
+   * @returns {{path: string, from?: number, to?: number}[]}
+   */
+  function attachList(list) {
+    const line = (/** @type {unknown} */ v) => typeof v === 'number' && Number.isInteger(v) && v >= 1;
+    /** @type {{path: string, from?: number, to?: number}[]} */
+    const out = [];
+    for (const x of Array.isArray(list) ? list : []) {
+      if (typeof x === 'string' && x) out.push({ path: x });
+      else if (x && typeof x.path === 'string' && x.path) {
+        out.push(line(x.from) && line(x.to) && x.from <= x.to ? { path: x.path, from: x.from, to: x.to } : { path: x.path });
+      }
+    }
+    return out;
+  }
+
+  /** @param {{path: string, from?: number, to?: number}} a */
+  const attachKey = (a) => (a.from ? `${a.path}:${a.from}-${a.to}` : a.path);
+
+  /** 줄 범위 글(파일 전체면 빈 글) @param {{from?: number, to?: number}} a */
+  function attachRange(a) {
+    if (!a.from) return '';
+    return a.to && a.to !== a.from ? `${a.from}–${a.to}줄` : `${a.from}줄`;
+  }
+
+  /**
+   * 첨부를 더한다(같은 것은 한 번, 상한까지). 넘친 것은 알린다.
+   * @param {{path: string, from?: number, to?: number}[]} items
+   */
+  function addAttachments(items) {
+    let dropped = 0;
+    for (const a of items) {
+      if (state.attachments.some((x) => attachKey(x) === attachKey(a))) continue;
+      if (state.attachments.length >= ATTACH_MAX) dropped++;
+      else state.attachments.push(a);
+    }
+    if (dropped) addNotice(`첨부는 ${ATTACH_MAX}개까지라 ${dropped}개는 붙이지 않았습니다.`);
+  }
+
   function renderAttachments() {
     attachRow.replaceChildren(
-      ...state.attachments.map((p) => {
+      ...state.attachments.map((a) => {
+        const p = a.path;
+        const range = attachRange(a);
         const chip = el('span', 'ca-ctx-chip ca-att-chip');
-        chip.title = `${p}\n질문과 함께 파일 내용을 보냅니다.`;
+        chip.title = range ? `${p} ${range}\n질문과 함께 이 줄들을 보냅니다(보낼 때의 내용).` : `${p}\n질문과 함께 파일 내용을 보냅니다.`;
         const rm = button('ca-ctx-toggle', undefined, 'x', '첨부 빼기');
         rm.addEventListener('click', () => {
-          state.attachments = state.attachments.filter((x) => x !== p);
+          state.attachments = state.attachments.filter((x) => attachKey(x) !== attachKey(a));
           renderContext();
           input.focus();
         });
-        chip.append(icon('at'), el('span', 'ca-ctx-name', p.slice(p.lastIndexOf('/') + 1)), rm);
+        chip.append(icon('at'), el('span', 'ca-ctx-name', p.slice(p.lastIndexOf('/') + 1)));
+        if (a.from) chip.append(el('span', 'ca-ctx-loc', `:${a.from}${a.to !== a.from ? `–${a.to}` : ''}`));
+        chip.append(rm);
         return chip;
       }),
     );
@@ -1633,12 +1686,18 @@
       case 'todos':
         setTodos(m.items);
         break;
+      case 'attach':
+        // 편집기에서 붙인 첨부(선택한 줄 범위나 파일 전체). 입력창으로 돌아가 바로 질문을 적게 한다.
+        addAttachments(attachList(m.items));
+        renderContext();
+        input.focus();
+        break;
       case 'fileResults':
         if (!pick.open || m.id !== pick.seq) break;
         pick.loading = false;
         pick.items = (Array.isArray(m.items) ? m.items : [])
           .map((/** @type {any} */ x) => x?.path)
-          .filter((/** @type {unknown} */ p) => typeof p === 'string' && !state.attachments.includes(p));
+          .filter((/** @type {unknown} */ p) => typeof p === 'string' && !state.attachments.some((a) => !a.from && a.path === p));
         pick.index = 0;
         renderPicker();
         break;

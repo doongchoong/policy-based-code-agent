@@ -9,6 +9,10 @@ export type PanelMsg = Record<string, unknown>;
  */
 export class PanelPort implements vscode.Disposable {
   private view?: vscode.WebviewView;
+  /** 화면 스크립트가 실려 ready를 보냈는지. 그 전에 보낸 메시지는 화면이 받지 못한다. */
+  private ready = false;
+  /** 화면이 준비되면 보낼 메시지(편집기에서 붙인 첨부처럼 패널을 처음 여는 동안 생긴 것) */
+  private queued: PanelMsg[] = [];
   private readonly emitter = new vscode.EventEmitter<PanelMsg>();
   readonly onDidPost = this.emitter.event;
 
@@ -16,9 +20,27 @@ export class PanelPort implements vscode.Disposable {
 
   attach(view: vscode.WebviewView): void {
     this.view = view;
+    this.ready = false;
     view.onDidDispose(() => {
-      this.view = undefined;
+      if (this.view === view) {
+        this.view = undefined;
+        this.ready = false;
+      }
     });
+  }
+
+  /** 화면이 ready를 보내 지금 상태를 다 그린 뒤 부른다. 기다리던 메시지를 보낸다. */
+  markReady(): void {
+    this.ready = true;
+    const queued = this.queued;
+    this.queued = [];
+    for (const m of queued) this.postRaw(m);
+  }
+
+  /** 화면이 준비됐으면 바로, 아니면 준비된 뒤에 보낸다(대화 기록에는 남기지 않는다). */
+  postWhenReady(msg: PanelMsg): void {
+    if (this.ready && this.view) this.postRaw(msg);
+    else this.queued.push(msg);
   }
 
   post(msg: PanelMsg): void {

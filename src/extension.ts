@@ -19,6 +19,7 @@ export function activate(context: vscode.ExtensionContext) {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.commands.registerCommand('codeAgent.newChat', () => provider.newChat()),
+    vscode.commands.registerCommand('codeAgent.attachSelection', () => provider.attachFromEditor()),
     ...tokens.register(),
   );
 

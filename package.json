@@ -64,6 +64,12 @@
         "icon": "$(add)"
       },
       {
+        "command": "codeAgent.attachSelection",
+        "title": "에이전트 질문에 붙이기 (@)",
+        "category": "정책 기반 코드 에이전트",
+        "icon": "$(mention)"
+      },
+      {
         "command": "codeAgent.setToken",
         "title": "API 토큰 설정",
         "category": "정책 기반 코드 에이전트"
@@ -72,6 +78,23 @@
         "command": "codeAgent.clearToken",
         "title": "API 토큰 삭제",
         "category": "정책 기반 코드 에이전트"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "codeAgent.attachSelection",
+          "when": "resourceScheme == file",
+          "group": "9_codeAgent@1"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "codeAgent.attachSelection",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus && resourceScheme == file"
       }
     ],
     "configuration": {
@@ -194,7 +217,7 @@
         "codeAgent.sessionHeader": {
           "type": "string",
           "default": "",
-          "description": "대화마다 만든 ID를 이 이름의 헤더로 보냅니다(서버 로그·프롬프트 캐시용). 빈 값이면 보내지 않습니다. OpenCode Go는 x-opencode-session이 필요합니다.",
+          "description": "대화 ID 헤더의 이름. 확장이 대화마다 만든 ID를 이 이름의 헤더로 보내, 서버가 요청을 대화 단위로 묶게 합니다(로그·프롬프트 캐시). 인증이 아닙니다. 빈 값이면 보내지 않습니다. OpenCode Go는 x-opencode-session이 필요합니다.",
           "order": 6
         },
         "codeAgent.agentName": {

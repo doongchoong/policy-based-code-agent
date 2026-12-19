@@ -38,6 +38,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   private readonly conversations: Conversations;
   private readonly runLog: RunLogView;
   private readonly turns: TurnRunner;
+  private readonly attach: FileAttach;
   /** 패널 메시지 이름 → 처리(기능마다 자기 메시지를 등록한다) */
   private readonly router: MessageRouter;
 
@@ -67,7 +68,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.usage = new UsageView(port, state);
     this.conversations = new Conversations(port, log, state, changes, context.storageUri?.fsPath, (c) => this.switchTo(c));
     this.runLog = new RunLogView(port, log, state, (id) => this.conversations.store?.readLog(id) ?? []);
-    const attach = new FileAttach(port, log, changes, guardFor);
+    const attach = (this.attach = new FileAttach(port, log, changes, guardFor));
     const sessions = new SessionFactory({
       port,
       log,
@@ -144,6 +145,11 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     return this.turns.send(rawText, includeContext, attachPaths);
   }
 
+  /** 편집기의 선택(없으면 파일 전체)을 질문 입력의 @첨부로 붙이고 패널을 연다. */
+  attachFromEditor(): Promise<void> {
+    return this.attach.fromEditor();
+  }
+
   answerCheckout(id: string, answer: 'continue' | 'suggest'): void {
     this.checkout.answer(id, answer);
   }
@@ -175,6 +181,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.editMode.post();
     this.usage.post();
     this.chip.post(true);
+    this.port.markReady();
   }
 
   /** 화면의 대화를 바꾼다. 변경 세트는 대화와 상관없이 남는다. */
