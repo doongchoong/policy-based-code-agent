@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import type { ChangeSet } from '../src/vsc/changeSet';
-import type { ChatViewProvider } from '../src/vsc/chatView';
+import type { ChangeSet } from '../src/host/changeSet';
+import type { ChatHost } from '../src/host/chatHost';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
@@ -25,7 +25,7 @@ export async function run(): Promise<void> {
 
   const ext = vscode.extensions.getExtension('doongchoong.policy-based-code-agent');
   assert.ok(ext);
-  const api = (await ext.activate()) as { provider: ChatViewProvider; changes: ChangeSet };
+  const api = (await ext.activate()) as { provider: ChatHost; changes: ChangeSet };
   await vscode.commands.executeCommand('codeAgent.setToken', token);
 
   const root = vscode.workspace.workspaceFolders![0].uri.fsPath;

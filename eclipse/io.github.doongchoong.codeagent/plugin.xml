@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?eclipse version="3.4"?>
+<plugin>
+   <!-- 채팅 뷰: Window → Show View → Other… → 정책 기반 코드 에이전트 -->
+   <extension point="org.eclipse.ui.views">
+      <category
+            id="io.github.doongchoong.codeagent"
+            name="정책 기반 코드 에이전트"/>
+      <view
+            id="io.github.doongchoong.codeagent.chat"
+            name="정책 기반 코드 에이전트"
+            category="io.github.doongchoong.codeagent"
+            class="io.github.doongchoong.codeagent.ChatView"
+            restorable="true"/>
+   </extension>
+   <!-- 환경설정 → 정책 기반 코드 에이전트 -->
+   <extension point="org.eclipse.ui.preferencePages">
+      <page
+            id="io.github.doongchoong.codeagent.settings"
+            name="정책 기반 코드 에이전트"
+            class="io.github.doongchoong.codeagent.SettingsPage"/>
+   </extension>
+   <extension point="org.eclipse.ui.commands">
+      <category id="io.github.doongchoong.codeagent.commands" name="정책 기반 코드 에이전트"/>
+      <command
+            id="io.github.doongchoong.codeagent.newChat"
+            categoryId="io.github.doongchoong.codeagent.commands"
+            name="새 대화"
+            defaultHandler="io.github.doongchoong.codeagent.NewChatHandler"/>
+      <command
+            id="io.github.doongchoong.codeagent.attachSelection"
+            categoryId="io.github.doongchoong.codeagent.commands"
+            name="선택한 줄을 에이전트에 첨부"
+            defaultHandler="io.github.doongchoong.codeagent.AttachSelectionHandler"/>
+   </extension>
+   <extension point="org.eclipse.ui.menus">
+      <menuContribution locationURI="toolbar:io.github.doongchoong.codeagent.chat">
+         <command commandId="io.github.doongchoong.codeagent.newChat" label="새 대화" style="push"/>
+      </menuContribution>
+      <menuContribution locationURI="popup:#TextEditorContext?after=additions">
+         <command commandId="io.github.doongchoong.codeagent.attachSelection" style="push"/>
+      </menuContribution>
+      <menuContribution locationURI="popup:#CompilationUnitEditorContext?after=additions">
+         <command commandId="io.github.doongchoong.codeagent.attachSelection" style="push"/>
+      </menuContribution>
+   </extension>
+   <!-- VS Code와 같은 단축키: 맥 Cmd+Alt+K, 그 밖 Ctrl+Alt+K (M1 = 맥 Cmd, 그 밖 Ctrl) -->
+   <extension point="org.eclipse.ui.bindings">
+      <key
+            commandId="io.github.doongchoong.codeagent.attachSelection"
+            contextId="org.eclipse.ui.textEditorScope"
+            schemeId="org.eclipse.ui.defaultAcceleratorConfiguration"
+            sequence="M1+M3+K"/>
+   </extension>
+   <!-- 자주 쓰는 퍼스펙티브에서 편집기 오른쪽에 처음부터 보이게 한다(퍼스펙티브를 처음 열거나 초기화할 때 적용). -->
+   <extension point="org.eclipse.ui.perspectiveExtensions">
+      <perspectiveExtension targetID="org.eclipse.jdt.ui.JavaPerspective">
+         <view id="io.github.doongchoong.codeagent.chat" relative="org.eclipse.ui.editorss" relationship="right" ratio="0.68" visible="true"/>
+      </perspectiveExtension>
+      <perspectiveExtension targetID="org.eclipse.pde.ui.PDEPerspective">
+         <view id="io.github.doongchoong.codeagent.chat" relative="org.eclipse.ui.editorss" relationship="right" ratio="0.68" visible="true"/>
+      </perspectiveExtension>
+      <perspectiveExtension targetID="org.eclipse.ui.resourcePerspective">
+         <view id="io.github.doongchoong.codeagent.chat" relative="org.eclipse.ui.editorss" relationship="right" ratio="0.68" visible="true"/>
+      </perspectiveExtension>
+   </extension>
+</plugin>

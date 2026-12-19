@@ -7,15 +7,15 @@ import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { panelToHostTypes, serverSpecToolNames } from '../test/protocolDoc';
 import * as vscode from 'vscode';
-import type { ChangeSet } from '../src/vsc/changeSet';
-import type { ChatViewProvider } from '../src/vsc/chatView';
+import type { ChangeSet } from '../src/host/changeSet';
+import type { ChatHost } from '../src/host/chatHost';
 
 type Step =
   | { text?: string; chunks?: string[]; calls?: Array<[string, unknown]>; usage?: Record<string, number> }
   | { status: number; headers?: Record<string, string>; body?: unknown };
 
 interface Api {
-  provider: ChatViewProvider;
+  provider: ChatHost;
   changes: ChangeSet;
 }
 
@@ -1089,7 +1089,7 @@ export async function run(): Promise<void> {
     assert.match(await api.changes.apply('move-me.txt'), /옮겼습니다/);
     assert.ok(!fs.existsSync(p('move-me.txt')));
     assert.equal(fs.readFileSync(p('moved/new-name.txt'), 'utf8'), 'move\n');
-    assert.equal(api.changes.openTarget('move-me.txt')?.fsPath, p('moved/new-name.txt'));
+    assert.equal((api.changes.openTarget('move-me.txt') as { file?: string } | undefined)?.file, p('moved/new-name.txt'));
     assert.match(await api.changes.apply('locked-del.txt'), /읽기 전용 파일이라 지우지 않았습니다/);
     assert.ok(fs.existsSync(p('locked-del.txt')));
     // 형상관리 도구에서 지운 뒤 적용을 누르면 목록만 정리한다.

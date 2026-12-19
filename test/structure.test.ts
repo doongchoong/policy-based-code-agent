@@ -59,10 +59,7 @@ test('MessageRouter: 이름별로 보내고, 모르는 메시지·잘못된 모�
   assert.throws(() => router.on('a', () => undefined), /겹칩니다: a/);
 });
 
-/** 패널 스크립트 목록(src/vsc/chat/panelPort.ts의 PANEL_SCRIPTS). 그 파일은 vscode를 가져와 여기서 실행할 수 없어 글로 읽는다. */
-const PANEL_SCRIPTS: string[] = JSON.parse(
-  (fs.readFileSync(path.join(__dirname, '../..', 'src/vsc/chat/panelPort.ts'), 'utf8').match(/PANEL_SCRIPTS = (\[[^\]]+\])/)?.[1] ?? '[]').replace(/'/g, '"'),
-);
+import { PANEL_SCRIPTS } from '../src/host/chat/panelPort';
 
 test('패널 스크립트는 웹뷰·미리보기·규격 문서가 같은 순서로 싣는다', () => {
   const root = path.join(__dirname, '../..');
@@ -71,6 +68,99 @@ test('패널 스크립트는 웹뷰·미리보기·규격 문서가 같은 순�
   const order = (text: string) => [...text.matchAll(/<script[^>]*src="(?:\.\.\/media\/)?([\w-]+\.js)"/g)].map((m) => m[1]);
   assert.deepEqual(order(fs.readFileSync(path.join(root, 'scripts/webview-panel.html'), 'utf8')), PANEL_SCRIPTS);
   assert.deepEqual(order(fs.readFileSync(path.join(root, 'docs/webview-protocol.md'), 'utf8')), PANEL_SCRIPTS);
+});
+
+import { execFileSync } from 'node:child_process';
+import * as os from 'node:os';
+import { SETTING_DEFAULTS, SETTING_KEYS, type SettingKey } from '../src/core/settings';
+
+test('이클립스 플러그인: 화면 복사 스크립트가 같은 파일·같은 순서의 껍데기를 만들고, 플러그인 파일끼리 이름이 맞다', () => {
+  const root = path.join(__dirname, '../..');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-media-'));
+  try {
+    execFileSync(process.execPath, [path.join(root, 'scripts/eclipse-media.mjs'), tmp], { stdio: 'pipe' });
+    const html = fs.readFileSync(path.join(tmp, 'eclipse.html'), 'utf8');
+    const order = [...html.matchAll(/<script[^>]*src="([\w-]+\.js)"/g)].map((m) => m[1]);
+    assert.deepEqual(order, PANEL_SCRIPTS, 'VS Code 웹뷰와 같은 순서');
+    assert.match(html, /script-src file:/);
+    assert.doesNotMatch(html, /<script>|<script [^>]*>[^<]|style="/, '인라인 스크립트·style 속성 없음(unsafe-inline 불필요)');
+    for (const f of [...PANEL_SCRIPTS, 'chat.css']) {
+      assert.ok(fs.readFileSync(path.join(tmp, f)).equals(fs.readFileSync(path.join(root, 'media', f))), `${f}는 media/와 같아야 함`);
+    }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const plugin = path.join(root, 'eclipse/io.github.doongchoong.codeagent');
+  const read = (f: string) => fs.readFileSync(path.join(plugin, f), 'utf8');
+  const manifest = read('META-INF/MANIFEST.MF');
+  assert.match(manifest, /^Bundle-SymbolicName: io\.github\.doongchoong\.codeagent;singleton:=true$/m, '번들 이름 = 폴더 이름');
+  assert.ok(manifest.split('\n').every((l) => Buffer.byteLength(l.replace(/\r$/, '')) <= 72), 'MANIFEST 한 줄은 72바이트까지');
+  const xml = read('plugin.xml');
+  const javaOf = (cls: string) => `src/${cls.replace(/\./g, '/')}.java`;
+  // plugin.xml이 가리키는 클래스(뷰·설정 화면·명령 처리기)는 모두 있어야 한다.
+  const classes = [...xml.matchAll(/(?:class|defaultHandler)="([\w.]+)"/g)].map((m) => m[1]);
+  assert.ok(classes.length >= 4, classes.join(','));
+  for (const c of classes) assert.ok(fs.existsSync(path.join(plugin, javaOf(c))), `${javaOf(c)}가 있어야 함`);
+  const viewClass = xml.match(/<view\s[^>]*?class="([\w.]+)"/)?.[1] ?? '';
+  const viewId = xml.match(/<view\s[^>]*?id="([\w.]+)"/)?.[1];
+  assert.equal(read(javaOf(viewClass)).match(/ID = "([\w.]+)"/)?.[1], viewId, 'ChatView.ID = plugin.xml의 뷰 id');
+  for (const ext of xml.matchAll(/<view id="([\w.]+)"/g)) assert.equal(ext[1], viewId, '퍼스펙티브에 넣는 뷰 id');
+  assert.ok(xml.includes(`locationURI="toolbar:${viewId}"`), '새 대화 버튼은 채팅 뷰 도구 막대에');
+  const pageId = xml.match(/<page\s[^>]*?id="([\w.]+)"/)?.[1];
+  assert.equal(read('src/io/github/doongchoong/codeagent/SettingsPage.java').match(/ID = "([\w.]+)"/)?.[1], pageId, 'SettingsPage.ID = 설정 화면 id');
+  const build = read('build.properties');
+  assert.match(build, /bin\.includes[\s\S]*media\//, '빌드에 media/를 넣음');
+  assert.match(build, /bin\.includes[\s\S]*node\//, '빌드에 node/(사이드카)를 넣음');
+});
+
+test('이클립스 플러그인: 사이드카 복사 스크립트가 core·host·sidecar만 넣고, 설정 목록이 core와 같다', () => {
+  const root = path.join(__dirname, '../..');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'eclipse-node-'));
+  try {
+    execFileSync(process.execPath, [path.join(root, 'scripts/eclipse-node.mjs'), tmp], { stdio: 'pipe' });
+    assert.deepEqual(fs.readdirSync(tmp).sort(), ['core', 'host', 'package.json', 'settings.json', 'sidecar']);
+    assert.ok(fs.existsSync(path.join(tmp, 'sidecar/main.js')));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(tmp, 'package.json'), 'utf8')).type, 'commonjs');
+    const settings = JSON.parse(fs.readFileSync(path.join(tmp, 'settings.json'), 'utf8')).settings as Array<{ key: string; type: string; default: string }>;
+    assert.deepEqual(settings.map((s) => s.key).sort(), [...SETTING_KEYS].sort(), 'VS Code 설정 정의 = core 설정 키');
+    for (const s of settings) {
+      const d = SETTING_DEFAULTS[s.key as SettingKey];
+      assert.equal(s.default, Array.isArray(d) ? d.join('\n') : String(d), `${s.key} 기본값`);
+      assert.equal(s.type, Array.isArray(d) ? 'array' : typeof d, `${s.key} 종류`);
+    }
+    // 복사본에는 VS Code 쪽 코드가 없다(사이드카는 vscode 모듈 없이 돈다).
+    const js = (fs.readdirSync(tmp, { recursive: true }) as string[]).filter((f) => f.endsWith('.js'));
+    assert.ok(js.length > 30, String(js.length));
+    for (const f of js) assert.doesNotMatch(fs.readFileSync(path.join(tmp, f), 'utf8'), /require\("vscode"\)/, f);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('사이드카 규격: 사이드카가 보내는 요청·알림과 이클립스가 받는 것이 서로 맞다', () => {
+  const root = path.join(__dirname, '../..');
+  const ts = ['src/sidecar/remoteIde.ts', 'src/sidecar/main.ts'].map((f) => fs.readFileSync(path.join(root, f), 'utf8')).join('\n');
+  const java = fs.readFileSync(path.join(root, 'eclipse/io.github.doongchoong.codeagent/src/io/github/doongchoong/codeagent/Sidecar.java'), 'utf8');
+  const javaAll = fs
+    .readdirSync(path.join(root, 'eclipse/io.github.doongchoong.codeagent/src/io/github/doongchoong/codeagent'))
+    .map((f) => fs.readFileSync(path.join(root, 'eclipse/io.github.doongchoong.codeagent/src/io/github/doongchoong/codeagent', f), 'utf8'))
+    .join('\n');
+  const names = (src: string, re: RegExp) => [...new Set([...src.matchAll(re)].map((m) => m[1]))].sort();
+  // 사이드카 → 이클립스
+  // ok('doc/save', …)는 {ok}로 답하는 요청을 보내는 도우미다.
+  const tsRequests = names(ts, /(?:peer\.request(?:<[^>]*>)?|\bok)\('([\w/]+)'/g);
+  const tsNotifies = names(ts, /peer\.notify\('([\w/]+)'/g);
+  assert.deepEqual(names(java, /\.onRequest\("([\w/]+)"/g), tsRequests, '사이드카가 묻는 요청 = 이클립스 처리기');
+  assert.deepEqual(names(java, /\.onNotification\("([\w/]+)"/g), tsNotifies, '사이드카 알림 = 이클립스가 듣는 알림');
+  // 이클립스 → 사이드카
+  const tsHandles = names(ts, /\.on(?:Request|Notification)\('([\w/]+)'/g);
+  const javaSends = names(javaAll, /\b(?:rpc|r)\.(?:notify|request)\("([\w/]+)"/g);
+  assert.deepEqual(javaSends, tsHandles.filter((m) => javaSends.includes(m)), '이클립스가 보내는 것은 모두 사이드카가 받음');
+  for (const m of ['initialize', 'panel/message', 'editor/changed', 'settings/changed', 'doc/state', 'shutdown']) assert.ok(javaSends.includes(m), m);
+  // 규격 문서에 모두 적혀 있다.
+  const doc = fs.readFileSync(path.join(root, 'docs/sidecar-protocol.md'), 'utf8');
+  for (const m of new Set([...tsRequests, ...tsNotifies, ...tsHandles])) assert.ok(doc.includes(`\`${m}\``), `docs/sidecar-protocol.md에 ${m}`);
 });
 
 test('패널이 보내는 메시지는 모두 규격 문서의 "화면 → 호스트" 표에 있다', () => {
@@ -290,10 +380,16 @@ test('구조 규칙: 판단(core/policy)은 실행하지 않는다(파일·네�
   }
 });
 
-test('구조 규칙: 패널 기능(vsc/chat)은 조립하는 곳(chatView)을 모르고, 기능끼리는 타입으로만 안다', () => {
-  for (const f of tsFiles('src/vsc/chat')) {
+test('구조 규칙: 채팅 호스트(host)는 IDE를 모른다(IDE 기능은 host/ide.ts의 인터페이스로만 쓴다)', () => {
+  for (const f of tsFiles('src/host')) {
+    assert.ok(!importsOf(f).some((i) => i === 'vscode' || i.includes('/vsc/') || i.includes('/sidecar/')), f);
+  }
+});
+
+test('구조 규칙: 패널 기능(host/chat)은 조립하는 곳(chatHost)을 모르고, 기능끼리는 타입으로만 안다', () => {
+  for (const f of tsFiles('src/host/chat')) {
     const src = nodeFs.readFileSync(f, 'utf8');
-    assert.doesNotMatch(src, /from '\.\.\/chatView'/, f);
+    assert.doesNotMatch(src, /from '\.\.\/chatHost'/, f);
     // 다른 기능의 클래스를 직접 만들지 않는다(만들고 잇는 것은 chatView만). state·panelPort·modelRequest 같은 공용 조각은 예외.
     for (const m of src.matchAll(/^import \{([^}]+)\} from '\.\/(\w+)'/gm)) {
       if (['state', 'panelPort', 'modelRequest', 'panelSettings'].includes(m[2])) continue;

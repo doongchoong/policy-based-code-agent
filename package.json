@@ -281,6 +281,7 @@
     "test:vscode": "npm run compile && node scripts/run-vscode-tests.mjs",
     "test:live": "npm run compile && node scripts/run-vscode-tests.mjs --live",
     "mock": "node scripts/mock-llm.mjs",
+    "eclipse:prepare": "npm run compile && node scripts/eclipse-media.mjs && node scripts/eclipse-node.mjs",
     "package": "npm run compile && vsce package --no-dependencies"
   },
   "devDependencies": {

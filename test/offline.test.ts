@@ -33,7 +33,7 @@ describe('폐쇄망: 패널은 밖에서 아무것도 받지 않는다', () => {
   });
 
   it('웹뷰 CSP는 기본으로 모두 막고, 확장 파일의 스타일과 nonce 붙은 스크립트만 허용한다', () => {
-    const csp = read('src/vsc/chat/panelPort.ts').match(/Content-Security-Policy" content="([^"]+)"/)?.[1];
+    const csp = read('src/vsc/webview.ts').match(/Content-Security-Policy" content="([^"]+)"/)?.[1];
     assert.ok(csp, 'CSP를 찾지 못함');
     assert.match(csp, /default-src 'none'/);
     assert.doesNotMatch(csp, /https?:|\*|img-src|font-src|connect-src|unsafe-inline/);

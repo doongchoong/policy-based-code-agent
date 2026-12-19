@@ -14,3 +14,4 @@ tsconfig.json
 node_modules/**
 *.vsix
 .gitignore
+eclipse/**

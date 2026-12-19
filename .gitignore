@@ -4,3 +4,9 @@ out/
 .vscode-test/
 .DS_Store
 *.log
+
+# 이클립스 플러그인: 화면·사이드카 복사본(npm run eclipse:prepare가 만듦)과 빌드 결과
+eclipse/*/media/
+eclipse/*/node/
+eclipse/*/bin/
+eclipse/*/build/

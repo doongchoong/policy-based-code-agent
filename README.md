@@ -3,6 +3,7 @@
 할 수 있는 일을 정책이 정하는 코드 에이전트입니다. 프로그램을 실행하지 않고, 코드를 찾아 읽고 고친 내용을 제안하며, 저장과 적용은 개발자가 합니다.
 
 VS Code 사이드바 채팅으로 질문하면, 확장 안의 에이전트 루프가 정책이 허용한 툴만으로 워크스페이스 코드를 찾아보고 고칩니다.
+이클립스에서도 같은 채팅 화면과 같은 에이전트 코드를 씁니다(Node 프로세스로 띄움, [eclipse/README.md](eclipse/README.md)).
 LLM은 OpenAI 호환 API면 어디든 붙습니다. 원격 설정·스킬·MCP는 주소를 넣었을 때만 쓰고, 비워 두면 그 기능 없이 동작합니다.
 프로그램이나 셸 명령을 실행하는 툴은 없습니다.
 
@@ -311,7 +312,7 @@ export class SsoTokenSource implements HostTokenSource {
 }
 ```
 
-이클립스는 같은 `TokenSource`를 Equinox Secure Storage나 그쪽 SSO 플러그인으로 채웁니다.
+이클립스는 토큰을 Equinox Secure Storage에 두고, 사이드카가 `token/get`·`token/signIn` 요청으로 묻습니다([docs/sidecar-protocol.md](docs/sidecar-protocol.md)). SSO는 이클립스 쪽 `Token.java`를 그쪽 로그인 플러그인으로 바꿔 채웁니다.
 
 ## 구조
 
@@ -320,11 +321,17 @@ export class SsoTokenSource implements HostTokenSource {
 - **판단과 실행을 나눈다.** "무엇을 할지"는 `core/policy/`의 순수 함수(결정 표·상태 기계)가 정하고, 파일·편집기·네트워크를 만지는 쪽은 그 결과를 실행만 합니다. 예: 작업 모드와 쓰기 권한으로 고치기·체크아웃·제안을 고르는 `decideEdit`, 변경 세트 항목의 전이(`agentProposed`, `developerApplied` …). 판단은 표 그대로 단위 시험합니다.
 - **상태마다 주인이 하나다.** 지금 대화·세션·답변 중 잠금은 `ChatState`, 대화 크기와 세션 한도는 대화마다 `UsageMeter`, 변경 세트 항목은 `ChangeSet`이 갖습니다. 변경 세트 항목은 읽기 전용 값이라 전이 함수가 준 새 값으로만 바뀝니다.
 - **패널 메시지마다 처리하는 곳이 하나다.** 기능 모듈이 자기 메시지를 `MessageRouter`에 등록하고, 겹치면 등록할 때 오류가 납니다. 처리하는 메시지 목록은 규격 문서의 표와 같은지 통합 시험이 봅니다.
-- **기능 하나 = 모듈 하나 + 등록 한 줄.** `vsc/chat/`의 기능은 서로 타입으로만 알고, 만들고 잇는 일은 `chatView.ts`만 합니다. `core`는 IDE를 모릅니다(이클립스도 같은 `core`와 `media`를 씁니다).
+- **기능 하나 = 모듈 하나 + 등록 한 줄.** `host/chat/`의 기능은 서로 타입으로만 알고, 만들고 잇는 일은 `chatHost.ts`만 합니다.
+
+IDE마다 다른 부분은 `Ide` 인터페이스(`src/host/ide.ts`) 하나로 모읍니다. 채팅 호스트(`src/host`)는 이 인터페이스만 알고, 두 IDE가 같은 코드를 씁니다.
+
+- **VS Code**: 확장 안에서 `Ide`를 바로 채웁니다(`src/vsc/ide.ts`).
+- **이클립스**: 같은 호스트를 Node 프로세스(사이드카, `src/sidecar`)로 띄우고, 사이드카가 `Ide`의 일을 stdio JSON-RPC로 이클립스에 묻습니다. 정책 검사(경로, 작업 모드, 변경 세트, 한도)가 한 벌이라 두 IDE에서 똑같이 동작합니다. 규격은 [docs/sidecar-protocol.md](docs/sidecar-protocol.md)에 있습니다.
+- `core`와 `host`는 `vscode`를 가져오지 않습니다. 시험이 지킵니다.
 
 ```
 src/
-  core/            vscode에 의존하지 않는 로직 (단위 테스트 대상)
+  core/            IDE를 모르는 로직 (단위 테스트 대상)
     policy/        판단만 하는 순수 함수(파일·네트워크를 쓰지 않음)
       edit.ts      작업 모드 정의·정책 씌우기, 고치기·새 파일·저장·체크아웃 기다리기 결정 표
       limit.ts     세션 한도 판단(막기, 정리·새 대화 권유 기준)
@@ -356,11 +363,12 @@ src/
     subagent.ts    하위 에이전트(explore): 읽기 전용 툴로 새 대화를 돌려 보고만 돌려줌
     checkpoints.ts 질문 전으로 되돌리기용 기록(질문마다 처음 손대기 전 상태)
     auth.ts        TokenSource(인증 방식을 갈아끼우는 자리)
-  vsc/             VS Code 연동
-    chatView.ts    사이드바 채팅 패널: 기능을 만들어 잇고, 다시 그리기·대화 바꾸기 순서만 정함
+  host/            채팅 호스트. VS Code와 이클립스 사이드카가 같은 코드를 씀(vscode를 가져오지 않음)
+    ide.ts         Ide 인터페이스: 문서·편집기·화면 동작·설정·토큰·문제 목록·파일 찾기
+    chatHost.ts    패널 기능을 만들어 잇고, 다시 그리기·대화 바꾸기 순서만 정함
     chat/          패널 기능(기능마다 모듈 하나, 자기 메시지만 등록)
       state.ts     ChatState(지금 대화·세션·답변 중 잠금), 대화·세션 모양
-      panelPort.ts 패널로 보내기(대화 기록에 남기기), 웹뷰 HTML과 패널 스크립트 목록
+      panelPort.ts 패널로 보내기(대화 기록에 남기기), 패널 스크립트 목록
       turnRunner.ts  질문 하나: 확인 → 시작 → 준비 → 실행 → 마무리
       sessionFactory.ts  대화의 첫 질문 때 설정·툴·시스템 프롬프트로 세션 만들기
       modelRequest.ts  모델 요청(한도 확인, 토큰, 401 다시 시도, 실행 기록)
@@ -376,15 +384,27 @@ src/
       externalActions.ts  답변 속 링크·파일 열기, 복사
       usageView.ts     컨텍스트 사용량 표시
     tools.ts       로컬 파일 툴 8개(읽기·찾기·고치기·삭제/이름 바꾸기 제안)
-    problems.ts    get_problems(VS Code 진단 읽기)
-    codeNav.ts     CodeNavigator의 VS Code 구현(언어 지원 제공자에게 묻기)
-    openFile.ts    EditorOpener의 VS Code 구현(showTextDocument)
-    auth/          인증 방식: index.ts(고르기), apiKey.ts(API 토큰)
+    problems.ts    get_problems(IDE 문제 목록 읽기)
+    openFile.ts    EditorOpener(경로 검사 후 IDE 편집기에 열기)
+    changeSet.ts   변경 세트(수정·삭제·이름 바꾸기 제안과 적용, 질문 전으로 되돌리기)
     checkout.ts    체크아웃 요청
-    changeSet.ts   변경 세트(수정·삭제·이름 바꾸기 제안과 적용, 질문 전으로 되돌리기), diff용 가상 문서
-    editorContext.ts  열린 편집기 읽기(경로 검사 포함)
-    config.ts      VS Code 설정(codeAgent.*)을 읽어 core 설정으로 넘김
-  extension.ts
+    editorContext.ts  현재 편집기 정보 거르기(경로 검사)
+    config.ts      IDE 설정 값을 읽어 core 설정으로 넘김
+    auth.ts        화면(로그인 버튼)까지 갖춘 TokenSource
+    diagnose.ts    연결 확인(DNS·TCP·HTTP)
+  vsc/             VS Code 연동(Ide 구현)
+    ide.ts         Ide의 VS Code 구현(WorkspaceEdit, 진단, diff 편집기, 설정)
+    chatView.ts    사이드바 웹뷰를 호스트에 잇기
+    webview.ts     웹뷰 HTML(CSP)
+    codeNav.ts     CodeNavigator의 VS Code 구현(언어 지원 제공자에게 묻기)
+    editorContext.ts  열린 편집기 읽기
+    auth/          인증 방식: index.ts(고르기), apiKey.ts(API 토큰)
+  sidecar/         이클립스용 Node 프로세스(같은 host를 stdio JSON-RPC로 띄움)
+    main.ts        시작점: initialize·패널 메시지 받기, 화면 메시지 보내기
+    rpc.ts         JSON-RPC 2.0(한 줄에 메시지 하나)
+    remoteIde.ts   Ide를 이클립스에 묻는 요청으로 채움, 이클립스가 알려 준 상태를 들고 있음
+    fileSearch.ts  디스크를 훑어 파일 찾기(glob)
+  extension.ts     VS Code 확장 시작점
 media/             패널 화면. IDE 공용 (이클립스도 같은 파일을 씀)
   chat.js          화면 만들기, 호스트 메시지 처리(아래 조각을 만들어 씀)
   panel-kit.js     공용 조각: 호스트 연결, 아이콘·답변 머리 그림, DOM 도우미
@@ -394,12 +414,16 @@ media/             패널 화면. IDE 공용 (이클립스도 같은 파일을 �
   highlight.js     코드 색, 언어 추정
   chat.css         --ca-* 테마 토큰
 docs/
-  webview-protocol.md    화면 ↔ 호스트 메시지 규격, 이클립스 연결 방법, 테마 토큰
+  webview-protocol.md    화면 ↔ 호스트 메시지 규격, 이클립스 화면 연결, 테마 토큰
+  sidecar-protocol.md    이클립스 ↔ Node 사이드카 규격(JSON-RPC)
 scripts/
   mock-llm.mjs           시연용 모의 서버(LLM·원격 설정·스킬·MCP, UPSTREAM이면 LLM만 중계)
   run-vscode-tests.mjs   설치된 VS Code로 통합 테스트(test-vscode/suite.ts)·라이브 테스트(live.ts) 실행
   webview-preview.html   패널 화면 미리보기: VS Code 테마 2개 + 이클립스 기본 팔레트 2개 (정적 서버로 열기)
   webview-panel.html     미리보기가 싣는 패널 하나 (가짜 호스트)
+  eclipse-media.mjs      패널 화면 파일을 이클립스 플러그인 안으로 복사하고 eclipse.html을 만듦
+  eclipse-node.mjs       사이드카 JS와 설정 목록(settings.json)을 이클립스 플러그인 안으로 복사
+eclipse/                 이클립스 플러그인. eclipse/README.md 참고
 ```
 
 ## 테스트와 패키징
@@ -409,6 +433,7 @@ npm test               # 단위 테스트 (경로 검사, SSE, 스트리밍 클�
 npm run test:vscode    # 설치된 VS Code를 띄워 툴·체크아웃·변경 세트 흐름을 각본 서버로 검사 (창이 잠깐 뜸)
 npm run test:live      # 실제 LLM 서버로 끝까지 돌려 봄 (환경 변수는 위 "OpenCode Go 모델로 돌려 보기" 참고)
 npm run package        # policy-based-code-agent-0.1.0.vsix 생성
+npm run eclipse:prepare  # 컴파일하고 패널 화면·사이드카를 이클립스 플러그인 안으로 복사 (eclipse/README.md)
 ```
 
 `test:vscode`는 VS Code를 내려받지 않고 설치된 것을 씁니다. 경로가 다르면 `VSCODE_PATH`에 실행 파일 경로를 넣으세요.
@@ -419,6 +444,7 @@ npm run package        # policy-based-code-agent-0.1.0.vsix 생성
 - 스킬 목록·MCP 툴 목록 캐시(버전이 같으면 다시 받지 않기, `ttlMs` 따르기), 받지 못했을 때 마지막으로 받은 것 쓰기
 - 사용량 표시, 남은 한도가 적을 때 미리 속도 늦추기, 큰 작업 전 확인
 - 멀티 루트 워크스페이스(지금은 첫 번째 폴더만)
+- 이클립스: 코드 탐색 툴 4개, 이클립스 프록시 설정 따르기, 업데이트 사이트(zip) 패키징([eclipse/README.md](eclipse/README.md))
 
 ## 알려진 한계
 

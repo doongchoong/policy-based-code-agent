@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
 import * as vm from 'node:vm';
+import { PANEL_SCRIPTS } from '../src/host/chat/panelPort';
 
 // 패널 스크립트(media/*.js)를 실제 순서대로 가짜 DOM에 실어, 끝까지 실행되고 메시지를 받아도 오류가 없는지 본다.
 // 화면 모양은 보지 않는다(그건 미리보기 scripts/webview-preview.html로 본다). 여기서 잡는 것은
@@ -10,10 +11,6 @@ import * as vm from 'node:vm';
 
 const root = path.join(__dirname, '..', '..');
 
-/** 패널 스크립트 목록(src/vsc/chat/panelPort.ts의 PANEL_SCRIPTS). 그 파일은 vscode를 가져와 여기서 실행할 수 없어 글로 읽는다. */
-const PANEL_SCRIPTS: string[] = JSON.parse(
-  (fs.readFileSync(path.join(root, 'src/vsc/chat/panelPort.ts'), 'utf8').match(/PANEL_SCRIPTS = (\[[^\]]+\])/)?.[1] ?? '[]').replace(/'/g, '"'),
-);
 
 /** 무엇을 읽든 부르든 같은 것을 돌려주는 가짜 노드. 반복하면 비어 있고, 글자로 바꾸면 빈 글이다. */
 function anything(): unknown {

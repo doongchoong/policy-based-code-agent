@@ -1,6 +1,11 @@
 # 채팅 화면 메시지 규격 (VS Code · 이클립스 공용)
 
-채팅 화면은 IDE에 의존하지 않는 웹 페이지입니다. VS Code는 웹뷰에, 이클립스는 SWT `Browser`에 같은 파일을 싣고, 호스트(IDE 쪽 코드)와는 JSON 메시지만 주고받습니다.
+채팅 화면은 IDE에 의존하지 않는 웹 페이지입니다. VS Code는 웹뷰에, 이클립스는 SWT `Browser`에 같은 파일을 싣고, 호스트와는 JSON 메시지만 주고받습니다.
+
+- **호스트도 한 벌입니다.** 이 문서의 메시지를 처리하는 코드는 `src/host`에 있고 두 IDE가 함께 씁니다.
+  - VS Code는 확장 안에서 바로 돌립니다.
+  - 이클립스는 같은 코드를 Node 프로세스(사이드카)로 띄우고, 화면 메시지를 그대로 넘깁니다. 사이드카는 파일·편집기 일을 이클립스에 되묻습니다([사이드카 규격](sidecar-protocol.md)).
+- 아래 "이클립스:"로 시작하는 항목은 그 기능에서 이클립스가 맡는 부분(사이드카 요청을 어떤 API로 처리하는지)입니다.
 
 ```
 media/chat.css      색·글꼴은 --ca-* 토큰으로만 씀
@@ -52,20 +57,27 @@ media/chat.js       화면 전체를 #app 안에 만들고, 메시지를 처리(
 
 ### 이클립스 예시
 
-```java
-Browser browser = new Browser(parent, SWT.EDGE); // Windows: WebView2 런타임 필요
+실제 코드는 `eclipse/io.github.doongchoong.codeagent`(`ChatView`, `PanelBridge`, `Sidecar`)에 있습니다. 화면에서 받은 메시지는 사이드카에 `panel/message`로 넘기고, 사이드카가 보낸 `panel/post`를 화면으로 보냅니다. 화면 쪽만 줄이면 이렇습니다.
 
+```java
+// Windows만 Edge(WebView2). 맥은 WebKit, 리눅스는 WebKitGTK가 기본이다.
+Browser browser = new Browser(parent, "win32".equals(SWT.getPlatform()) ? SWT.EDGE : SWT.NONE);
+
+// 화면 → 호스트. 페이지를 열기 전에 만든다.
 new BrowserFunction(browser, "codeAgentHostPost") {
   @Override
   public Object function(Object[] args) {
-    controller.onMessage((String) args[0]); // UI 스레드에서 불림. 오래 걸리는 일은 Job으로
+    String json = (String) args[0];
+    // 콜백 안에서 browser.execute를 부르지 않도록 한 박자 늦춰 처리한다. 오래 걸리는 일은 Job으로.
+    display.asyncExec(() -> sidecar.fromPanel(json));
     return null;
   }
 };
 
-// 플러그인 안의 media 폴더를 파일 URL로 풀어 연다(상대 경로 <script src>가 동작하게).
-URL shell = FileLocator.toFileURL(bundle.getEntry("media/eclipse.html"));
-browser.setUrl(shell.toExternalForm());
+// media/ 폴더를 통째로 파일로 풀어 연다. 파일 하나만 풀면 옆의 스크립트가 따라오지 않는다.
+// toFileURL은 공백을 인코딩하지 않으므로 File을 거쳐 URI로 만든다.
+File media = new File(FileLocator.toFileURL(bundle.getEntry("media/")).getPath());
+browser.setUrl(new File(media, "eclipse.html").toURI().toString());
 
 // 호스트 → 화면. 다른 스레드에서 보낼 때는 asyncExec로.
 void post(String json) {
@@ -76,7 +88,9 @@ void post(String json) {
 }
 ```
 
-`BrowserFunction`은 페이지를 열기 전에 만듭니다. 늦게 붙어도 보낼 때마다 찾으므로 동작하지만, 화면 모양을 정할 때 이클립스 호스트로 알아보려면 먼저 있어야 합니다. 화면이 준비되면 `{type:'ready'}`를 보내니, 그 전에 보낸 메시지는 버려질 수 있습니다. 상태(변경 세트, 연결 정보, 진행 중 여부)는 `ready`를 받은 뒤에 보냅니다.
+- **껍데기 파일**: `npm run eclipse:prepare`가 `media/`의 화면 파일과 함께 `eclipse.html`을 플러그인 안에 만듭니다. 스크립트 순서는 VS Code 웹뷰와 같고, CSP의 자원 출처는 `file:`입니다(`default-src 'none'; style-src file:; script-src file:;`).
+- **`ready` 전에는 보내지 않습니다.** 화면이 준비되면 `{type:'ready'}`를 보내니, 그 전에 보낸 메시지는 버려질 수 있습니다. `PanelBridge`처럼 모아 두었다가 `ready`를 받은 뒤 보냅니다. 상태(변경 세트, 연결 정보, 진행 중 여부)도 `ready`를 받은 뒤에 보냅니다.
+- **`BrowserFunction`은 페이지를 열기 전에 만듭니다.** 늦게 붙어도 보낼 때마다 찾으므로 동작하지만, 화면 모양을 정할 때 이클립스 호스트로 알아보려면 먼저 있어야 합니다.
 
 엔진 요구 사항: `color-mix()`, 유니코드 정규식 등 최신 기능을 씁니다. Chromium 111 / Safari 16.2 수준 이상이 필요합니다. Windows의 SWT 기본 엔진(IE11)에서는 동작하지 않으므로 `SWT.EDGE`를 씁니다. 폐쇄망에서는 WebView2 런타임을 오프라인 설치 파일로 미리 깔아 둡니다(Windows 11은 기본으로 들어 있음). 패널 자체는 밖에서 받는 것이 없습니다(폰트·아이콘 포함).
 
@@ -160,8 +174,8 @@ void post(String json) {
 - `resolveConfig(raw, token, { label, signal, log })`: 대화를 시작할 때 원격 설정을 덮고 모델을 정한 `AgentConfig`. LLM 주소나 모델을 정하지 못하면 `SettingsError`
 - `label`은 오류 문구에 쓸 설정 이름입니다. 호스트는 `SettingsError.key`로 그 설정 칸을 여는 `error` 메시지(`action: 'openSettings'`, `query`)를 보냅니다.
 - 토큰은 IDE의 보안 저장소에 두고 설정 객체에 넣지 않습니다. 코어는 LLM API와 같은 출처인 주소에만 토큰을 보냅니다.
-- VS Code: `codeAgent.*` 설정을 읽어 넘기고(`src/vsc/config.ts`), 설정 화면은 package.json에 선언합니다. package.json의 기본값이 `SETTING_DEFAULTS`와 같은지 단위 테스트가 확인합니다.
-- 이클립스: 환경설정 페이지(`IPreferenceStore`)에 같은 키를 두고 값을 넘기면 됩니다. 기본값은 `SETTING_DEFAULTS`를 따르고, 토큰은 Secure Storage에 둡니다.
+- VS Code: `codeAgent.*` 설정을 읽어 넘기고(`src/host/config.ts`), 설정 화면은 package.json에 선언합니다. package.json의 기본값이 `SETTING_DEFAULTS`와 같은지 단위 테스트가 확인합니다.
+- 이클립스: 환경설정 페이지(**정책 기반 코드 에이전트**)가 같은 키를 글로 저장하고, 사이드카가 `SETTING_DEFAULTS`의 타입으로 바꿉니다(목록은 한 줄에 하나). 기본값을 바꿔 배포하려면 `-pluginCustomization` 파일을 씁니다. 토큰은 Secure Storage에 둡니다.
 
 ### 문제 목록 (`get_problems`)
 
@@ -169,7 +183,7 @@ void post(String json) {
 
 - 코어(`src/core/problems.ts`)가 `Problem[]`을 등급·경로·줄 순서의 글로 만들고(200개까지), IDE는 문제를 모으기만 합니다.
 - VS Code: `languages.getDiagnostics()`. 고친 직후에는 언어 서버가 분석 중일 수 있어, 진단이 0.5초 동안 바뀌지 않을 때까지(최대 3초) 기다립니다. 힌트(흐린 표시)는 넣지 않습니다.
-- 이클립스: `IResource.findMarkers(IMarker.PROBLEM, true, DEPTH_INFINITE)`의 `SEVERITY`·`LINE_NUMBER`·`MESSAGE`로 같은 `Problem`을 채우면 됩니다.
+- 이클립스: 사이드카가 `problems/list`로 묻고, 이클립스는 워크스페이스의 `IMarker.PROBLEM` 마커(`SEVERITY`·`LINE_NUMBER`·`MESSAGE`)로 채웁니다. 기다리기(`problems/settle`)는 0.5초 쉰 뒤 자동 빌드가 끝날 때까지(최대 3초)입니다.
 - 워크스페이스 밖·막힌 경로의 문제는 경로도 넣지 않습니다.
 
 ### 삭제·이름 바꾸기 (`delete_file`, `rename_file`)
@@ -178,7 +192,7 @@ void post(String json) {
 
 - 읽기 전용 파일은 `apply`해도 지우거나 옮기지 않고 `notice`로 형상관리 도구를 쓰라고 알립니다. 파일이 이미 지워졌거나 옮겨져 있으면 끝난 것으로 표시합니다.
 - VS Code는 `WorkspaceEdit.deleteFile`·`renameFile`로 반영합니다(파일 탐색기와 같은 길, 휴지통 설정을 따름).
-- 이클립스: `IFile.delete(KEEP_HISTORY, monitor)`·`IFile.move(…)`를 쓰면 팀 제공자(형상관리 플러그인)의 훅이 함께 돕니다. 읽기 전용 검사는 `ResourceAttributes.isReadOnly()`.
+- 이클립스: `doc/delete`·`doc/rename` 요청을 `IFile.delete(KEEP_HISTORY, …)`·`IFile.move(…)`로 처리해 팀 제공자(형상관리 플러그인)의 훅이 함께 돕니다. 읽기 전용 검사는 두 IDE 모두 공용 호스트가 디스크 쓰기 권한으로 합니다.
 - `codeAgent.disabledTools`에 넣으면 툴 목록에서 빠져 모델이 제안하지 못합니다.
 
 ### 할 수 있는 일(`allowedTools`)과 툴 끄기(`disabledTools`)
@@ -191,14 +205,15 @@ void post(String json) {
 
 - 위치를 가리키는 툴은 `path`, `line`(1부터), `symbol`(그 줄의 이름)을 받습니다. 코어가 `lineAt`으로 그 줄을 받아 이름이 시작하는 칸을 찾고(`symbolColumn`), 없으면 줄 내용을 보여 주며 거절합니다.
 - VS Code(`src/vsc/codeNav.ts`): `vscode.executeWorkspaceSymbolProvider`·`executeDocumentSymbolProvider`·`executeDefinitionProvider`·`executeReferenceProvider`. 언어 서버가 멈춰도 20초에 끝납니다.
-- 이클립스(JDT): `symbols`는 `SearchEngine.searchAllTypeNames`·`SearchPattern.createPattern(이름, METHOD|TYPE|FIELD, DECLARATIONS, R_PATTERN_MATCH)`, `outline`은 `ICompilationUnit.getTypes()`·`IType.getChildren()`과 `ISourceRange`, `definition`은 `ICompilationUnit.codeSelect(offset, 0)`의 `IJavaElement` 위치, `references`는 그 요소로 `SearchPattern.createPattern(element, REFERENCES | DECLARATIONS)`. 결과의 `IResource`를 워크스페이스 기준 경로로 바꾸고 막힌 경로를 뺍니다.
+- 이클립스: 아직 없습니다. 사이드카는 이 툴 4개를 모델에게 주지 않습니다. 붙일 때 쓸 JDT API: `symbols`는 `SearchEngine.searchAllTypeNames`·`SearchPattern.createPattern(이름, METHOD|TYPE|FIELD, DECLARATIONS, R_PATTERN_MATCH)`, `outline`은 `ICompilationUnit.getTypes()`·`IType.getChildren()`과 `ISourceRange`, `definition`은 `ICompilationUnit.codeSelect(offset, 0)`의 `IJavaElement` 위치, `references`는 그 요소로 `SearchPattern.createPattern(element, REFERENCES | DECLARATIONS)`. 결과의 `IResource`를 워크스페이스 기준 경로로 바꾸고 막힌 경로를 뺍니다.
 
 ### 편집기에 열기 (`open_file`)
 
 코어 `createOpenFileTool(opener)`가 툴 형식과 결과 글을 정하고, IDE는 `EditorOpener.open(path, line)`만 채웁니다: 경로 검사(밖·막힌 경로, 없는 파일, 폴더, 바이너리 거절), 편집기 열기, 줄 이동(파일 줄 수 안으로 맞춤), 그 줄 내용 돌려주기. 채팅 입력창의 포커스는 빼앗지 않습니다.
 
-- VS Code(`src/vsc/openFile.ts`): `showTextDocument(doc, { preview: true, preserveFocus: true, selection })`
-- 이클립스: `IDE.openEditor(page, file, false)`로 열고 `ITextEditor.selectAndReveal(offset, 0)`. `activate`를 `false`로 두면 포커스가 패널에 남습니다.
+- 경로 검사와 줄 맞추기는 공용 호스트(`src/host/openFile.ts`)가 하고, 편집기 열기만 IDE가 합니다.
+- VS Code: `showTextDocument(doc, { preview: true, preserveFocus: true, selection })`
+- 이클립스: `workbench/open` 요청을 `IDE.openEditor(page, file, false)`와 `ITextEditor.selectAndReveal(offset, 0)`로 처리합니다. `activate`를 `false`로 두어 포커스가 패널에 남습니다.
 - 화면만 바꾸는 툴이라 `readOnly`가 아니고, 하위 에이전트에게는 주지 않습니다.
 
 ### 하위 에이전트 (`explore`)
@@ -209,12 +224,13 @@ void post(String json) {
 
 - 대화 기록에서 질문 k는 k번째 `user` 메시지에서 시작합니다(툴 결과는 `tool`, 압축한 턴도 `user` 하나). 코어 `Agent.rewindTo(k)`·`cutAtTurn`·`Transcript.cutAtTurn(k)`이 그 자리부터 지웁니다. 호스트는 `user` 메시지에 `turn`을 붙여 보내고 화면 기록에도 남깁니다.
 - 파일: 질문이 돌 때 코어 `TurnCheckpoints`에 "그 질문이 처음 손댄 파일의 손대기 전 상태"를 남깁니다. 되돌릴 때 질문 k 이후 기록의 첫 상태로 돌립니다. 에이전트가 마지막으로 써 둔 내용과 지금 내용이 다르면(사람이 고침) 건드리지 않고 알립니다.
-- VS Code: `ChangeSet.beginTurn`·`endTurn`·`rewind`. 내용은 `WorkspaceEdit.replace`, 새 파일은 `WorkspaceEdit.deleteFile`로 되돌립니다(저장 전 상태).
-- 이클립스: 같은 `TurnCheckpoints`에 `IDocument` 내용을 남기고 `IDocument.set`·`IFile.delete`로 되돌리면 됩니다.
+- 공용 호스트의 `ChangeSet.beginTurn`·`endTurn`·`rewind`가 합니다. 내용은 문서 바꾸기, 새 파일은 지우기로 되돌립니다(저장 전 상태).
+  - VS Code: `WorkspaceEdit.replace`·`deleteFile`
+  - 이클립스: `doc/replace`·`doc/delete` 요청(편집기와 같은 문서 버퍼)
 
 ### 인증
 
-코어는 `TokenSource`(`src/core/auth.ts`)만 압니다: `get()`은 요청마다 토큰, `refresh()`는 401일 때 한 번. 호스트는 여기에 로그인 버튼 글(`signInLabel`)과 로그인 동작을 더해 `error`의 `label`과 `setToken` 처리에 씁니다. VS Code는 `src/vsc/auth/`(지금은 API 토큰), 이클립스는 Secure Storage나 SSO 플러그인으로 같은 모양을 채웁니다.
+코어는 `TokenSource`(`src/core/auth.ts`)만 압니다: `get()`은 요청마다 토큰, `refresh()`는 401일 때 한 번. 호스트는 여기에 로그인 버튼 글(`signInLabel`)과 로그인 동작을 더해 `error`의 `label`과 `setToken` 처리에 씁니다. VS Code는 `src/vsc/auth/`(지금은 API 토큰)가 채우고, 이클립스는 Secure Storage에 둔 토큰을 사이드카가 `token/get`·`token/signIn`으로 묻습니다.
 
 ### 할 일 (`todo_write`)
 
@@ -229,7 +245,7 @@ void post(String json) {
   - 호스트는 선택마다 줄 범위를, 선택이 없으면 파일 전체를 만들어 패널을 열고 `attach`로 보냅니다. 줄 범위는 현재 파일 정보의 선택과 같은 규칙으로 셉니다(줄 전체를 고르면 끝이 다음 줄 0번째 칸에 걸리는데, 그 줄은 넣지 않음).
   - 디스크 파일이 아니거나 워크스페이스 밖·막힌 경로면 보내지 않고 VS Code 알림으로만 알립니다(패널에 이름도 쓰지 않음).
   - 패널을 처음 여는 중이라 화면이 아직 `ready`를 보내지 않았으면, 다시 그리기가 끝난 뒤에 보냅니다(`PanelPort.postWhenReady`).
-  - 이클립스: 편집기 오른쪽 클릭 메뉴(`org.eclipse.ui.popupMenus` 또는 `menuContribution`)에서 `ITextSelection`의 줄로 같은 `attach`를 보내면 됩니다.
+  - 이클립스: 편집기 오른쪽 클릭의 **선택한 줄을 에이전트에 첨부**(⌘⌥K·Ctrl+Alt+K)가 사이드카에 `host/attachFromEditor`를 보내고, 사이드카가 마지막으로 받은 편집기 정보로 같은 `attach`를 만듭니다. 막힌 파일은 이클립스 알림으로만 알립니다.
 - **화면**: 같은 첨부(같은 경로, 같은 범위)는 한 번만, 모두 합쳐 10개까지 붙입니다. 넘친 것은 화면에 알림을 띄웁니다. 칩은 `이름:시작–끝`으로 보입니다.
 - **호스트가 보낼 때**: `send`의 `attachments`에서 모양이 틀리거나 워크스페이스 밖·막힌 경로인 것을 먼저 빼고(이름도 화면에 쓰지 않음), 나머지를 읽어 질문 앞에 붙입니다(코어 `parseAttachRef`, `makeAttachment`, `formatAttachments`, `composeQuestion`).
   - 형식은 `read_file`과 같은 줄 번호입니다. 줄 범위는 그 줄만 원래 줄 번호로 넣고 머리줄에 `(85–92줄만 붙임)`을 적습니다. 파일이 그보다 짧아졌으면 있는 데까지, 범위가 통째로 없어졌으면 그렇다고 적습니다.
@@ -261,7 +277,7 @@ void post(String json) {
 6. 모델이 요약을 빼먹거나 중단·오류로 끝난 턴은 확장이 대신 만듭니다(부른 툴 목록, 답변 앞부분). 툴 결과는 담지 않습니다.
 7. 호스트는 바꾼 내용을 `memory`로 보내고, 화면은 답변 아래에 "기억할 내용"으로 접어 둡니다.
 
-모두 코어(`src/core/compress.ts`, `Agent`의 `compress` 옵션)에 있으므로 이클립스는 `new Agent(prompt, { compress })`와 `buildSystemPrompt({ compression })`만 맞추면 됩니다.
+모두 코어(`src/core/compress.ts`, `Agent`의 `compress` 옵션)와 공용 호스트에 있어 이클립스도 그대로 씁니다.
 
 ### 대화 목록
 
@@ -272,7 +288,7 @@ void post(String json) {
 - **다시 열기**: 화면은 기록대로 다시 그리고, 다음 질문 때 시스템 프롬프트를 지금 설정(하네스·AGENTS.md·대화 압축)으로 새로 만들어 저장한 기록 앞에 붙입니다. 대화 ID가 그대로라 서버에도 같은 대화 ID가 갑니다(대화 ID 헤더, `sessionHeader`).
 - **변경 세트는 대화와 상관없이** 하나입니다. 대화를 바꾸거나 지워도 적용하지 않은 제안은 그대로 남습니다.
 - **보관 기준**: `sessionKeepCount`(기본 50개), `sessionKeepDays`(기본 30일), 원격 설정(`codeAgent.configUrl`)으로 바꿀 수 있음. 개수가 0이면 저장하지 않고 저장해 둔 대화도 지웁니다(툴 결과에 코드가 들어 있으므로 정책에 맞춤). 저장한 대화는 이 PC에만 있고 어디로도 보내지 않습니다.
-- 이클립스: 같은 `SessionStore`·`Transcript`를 쓰고, 폴더만 플러그인 상태 폴더 아래 워크스페이스별로 정하면 됩니다.
+- 이클립스: 사이드카가 같은 코드를 쓰고, 폴더는 플러그인 상태 폴더(이클립스 워크스페이스마다 따로)/`sessions`입니다.
 
 ### 실행 기록
 
@@ -295,7 +311,7 @@ void post(String json) {
 
 - 호스트가 지킬 것: 디스크 파일만, 경로 검사(워크스페이스 안, 막힌 경로 아님)를 통과한 파일만 알립니다. 걸리면 `file: null`로 칩을 숨기고 이름도 보내지 않습니다.
 - 모델에게 가는 글은 코어 `withEditorContext(질문, ctx)`가 만듭니다(`src/core/editorContext.ts`). 경로, 언어, 커서 줄 또는 선택한 줄 범위, 저장 안 한 수정 여부, 선택한 글(50줄·4000자까지)을 `[IDE 현재 정보]` 문단으로 붙이고 그 뒤에 `[질문]`을 둡니다. 화면 말풍선에는 질문만 보입니다.
-- 이클립스: `ITextEditor`의 `IFileEditorInput`에서 파일, `ITextSelection`에서 줄과 글을 읽어 같은 `EditorContext`를 채우면 됩니다. 편집기 전환·선택 변경은 `IPartListener2`·`ISelectionListener`로 듣고 잠깐 모았다가 `context`를 보냅니다.
+- 이클립스: 편집기 전환·선택 변경을 `IPartListener2`·`ISelectionListener`로 듣고 0.1초 모았다가 사이드카에 `editor/changed`로 알립니다(파일, 커서 줄, 선택, 저장 여부). 경로 검사와 `context` 보내기는 공용 호스트가 합니다.
 
 ### 수정 내용(diff)
 
