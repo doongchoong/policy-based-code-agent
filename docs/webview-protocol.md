@@ -76,7 +76,7 @@ void post(String json) {
 
 | type | 필드 | 호스트가 할 일 |
 | --- | --- | --- |
-| `ready` | | 현재 상태를 다시 보냄(`session`, `changes`, `status`, `busy`, `compression`, `agent`, `context`). 지금 대화에 기록이 있으면 `sessionOpened`(`past: false`)로 다시 그리게 함(웹뷰를 새로 만든 경우) |
+| `ready` | | 현재 상태를 다시 보냄(`session`, `changes`, `status`, `busy`, `compression`, `agent`, `editMode`, `contextUsage`(있으면), `context`). 지금 대화에 기록이 있으면 `sessionOpened`(`past: false`)로 다시 그리게 함(웹뷰를 새로 만든 경우) |
 | `send` | `text`, `context?: boolean`, `attachments?: string[]` | 질문 처리 시작. `context`가 `false`가 아니면 지금 보고 있는 파일을 질문에 붙임(아래 "현재 파일"). `attachments`는 @로 붙인 파일 경로(아래 "파일 첨부"). **경로 검사는 호스트가 반드시 함** |
 | `fileSearch` | `query`, `id` | @ 고르기 목록. 호스트는 경로에 `query`가 들어간 파일을 찾아 `fileResults`로 보냄(빈 `query`면 열린 탭의 파일) |
 | `stop` | | 진행 중인 요청 중단 |
@@ -96,6 +96,7 @@ void post(String json) {
 | `copy` | `text` | 클립보드에 넣기 |
 | `setToken` / `openSettings` | `query?`(openSettings) | 오류 카드의 버튼. `setToken`은 인증 방식의 로그인(지금은 API 토큰 넣기). `query`가 `codeAgent.xxx`면 그 설정을 엶 |
 | `setCompression` | `on: boolean` | 입력창의 "대화 압축" 스위치·권유 카드 버튼. 호스트는 설정에 저장하고 `compression`을 다시 보냄 |
+| `setEditMode` | `mode: 'suggest' \| 'review' \| 'auto'` | 입력창 아래 작업 모드 목록에서 고름. 호스트는 설정에 저장하고 `editMode`를 다시 보냄(정책이 막은 모드면 정책을 따른 모드로) |
 | `runLog` | | "실행 기록" 탭을 열었음. 호스트는 지금 대화의 `runLog`를 보내고, 탭이 열린 동안 새 기록을 `runEvent`로 바로 보냄 |
 | `runLogClose` | | "채팅" 탭으로 돌아옴. `runEvent`를 그만 보냄 |
 | `runLogRequest` | `id`, `n` | 실행 기록에서 요청 #n을 펼침. 호스트는 그 요청에 실제로 보낸 프롬프트를 `runLogRequest`로 보냄 |
@@ -122,8 +123,8 @@ void post(String json) {
 | `assistantEnd` | `usage?: {total_tokens}` | 글 마무리, 토큰 합산 |
 | `toolStart` | `id`, `name`, `args`(JSON 문자열) | 단계 줄 추가(도는 표시) |
 | `toolEnd` | `id`, `result`, `isError`, `diff?` | 단계 줄 ✓ / ✗, 펼치면 입력·결과. `diff`가 있으면 단계 줄에 +N −M, 아래에 수정 내용 카드. `diff.deleted`면 지워질 내용과 "삭제 제안" 표시 |
-| `checkout` | `id`, `paths`, `retry` | 체크아웃 카드 |
-| `checkoutResolved` | `id`, `answer: 'continue' \| 'suggest' \| 'timeout'` | 카드 버튼을 결과 줄로 바꿈 |
+| `checkout` | `id`, `paths`, `retry`, `watching?` | 체크아웃 카드. `watching`이면(자동 모드) 체크아웃을 알아채고 스스로 이어 간다고 안내 |
+| `checkoutResolved` | `id`, `answer: 'continue' \| 'suggest' \| 'timeout' \| 'detected'` | 카드 버튼을 결과 줄로 바꿈. `detected`는 자동 모드가 체크아웃을 알아채고 이어 간 경우 |
 | `notice` | `text` | 회색 알림 줄 |
 | `error` | `text`, `action?: 'setToken' \| 'openSettings' \| 'newChat'`, `label?`, `query?` | 오류 상자(+버튼). `label`이 있으면 버튼 글(없으면 action마다 기본 글). `query`는 열 설정 이름(예: `codeAgent.llmUrl`). 버튼을 누르면 그대로 돌려줌. `newChat`은 서버가 권한 밖 요청이라고 막았을 때 |
 | `diag` | `text` (첫 줄 제목, `✓`/`✗`로 시작하는 줄) | 연결 확인 결과 카드 |
@@ -132,11 +133,13 @@ void post(String json) {
 | `runEvent` | `id`, `event: 기록` | 실행 기록 탭이 열린 동안 새로 쌓인 기록 하나 |
 | `runLogRequest` | `id`, `n`, `messages`, `tools`, `fresh: boolean[]` 또는 `missing` | 요청 #n에 보낸 messages·tools 그대로. `fresh[i]`는 이전 요청의 같은 자리와 다른(이번에 새로 실린) 메시지인지 |
 | `compression` | `on: boolean` | 입력창 "대화 압축" 스위치 상태. 이 메시지를 받아야 스위치가 나타남(`ready` 때와 설정이 바뀔 때 보냄) |
+| `editMode` | `mode`, `chosen`, `forced?`, `max?` | 작업 모드 칩. `mode`는 실제로 따르는 모드, `chosen`은 개발자가 고른 모드, `forced`·`max`는 정책의 고정·상한(그 밖의 모드는 목록에서 고를 수 없음). 이 메시지를 받아야 칩이 나타남(`ready`, 설정이 바뀔 때, 대화를 시작해 정책을 받았을 때 보냄) |
 | `agent` | `name: string`, `avatar: 'robot' \| 'glasses'` | 답변 머리의 이름과 그림. `name`이 빈 값이면 화면의 기본 이름("정책 기반 코드 에이전트"), 40자에서 자름. 모르는 `avatar`면 `robot`. 이미 그린 답변도 바꿈(`ready` 때와 설정이 바뀔 때 보냄) |
+| `contextUsage` | `tokens: number`, `window: number`, `source: 'policy' \| 'setting' \| 'model' \| 'none'` | 입력창 아래 "컨텍스트 N%"(원 그래프). `tokens`는 지금 대화의 크기(마지막 모델 요청의 입력 + 출력 토큰), `window`는 세션 한도(0이면 모름 → % 대신 토큰 수만), `source`는 한도의 출처(정책 > 로컬 설정 > 모델 크기, 툴팁에 표시). 한도에 닿으면 호스트는 다음 요청을 하지 않고 `error`(`action: 'newChat'`)를 보냄. 모델 응답마다 보냄. `cleared` 때 숨김. 80% 이상이면 경고색 |
 | `memory` | `input`, `output`, `generated` | 대화 압축: 다음 턴부터 이 턴을 기억할 내용. 답변 아래 "기억할 내용"(접힘). `generated`면 "자동 요약" |
 | `suggestNewChat` | `tokens`, `compression` | 대화가 길어졌다는 카드와 새 대화 시작 버튼, 압축이 꺼져 있으면 "대화 압축 켜기" 버튼 |
 | `rateLimit` | `info: {remainingRequests?, limitRequests?, remainingTokens?}` | 머리줄 남은 한도 |
-| `changes` | `items: {rel, status: 'applied' \| 'pending' \| 'conflict', isNew, kind: 'edit' \| 'delete' \| 'rename', to?}[]` | 변경 세트 목록. `kind`가 `delete`·`rename`이면 상태 이름이 삭제 제안·지움, 이름 바꾸기 제안·옮김. `to`는 이름 바꾸기의 새 경로 |
+| `changes` | `items: {rel, status: 'applied' \| 'pending' \| 'conflict', isNew, kind: 'edit' \| 'delete' \| 'rename', to?, suggested?, saved?}[]` | 변경 세트 목록. `kind`가 `delete`·`rename`이면 상태 이름이 삭제 제안·지움, 이름 바꾸기 제안·옮김. `to`는 이름 바꾸기의 새 경로. `suggested`는 '제안만' 모드라 쌓인 제안(체크아웃 대기가 아님), `saved`는 반영한 수정이 지금 저장된 상태인지(개발자가 저장하거나 다시 고치면 바뀌어 다시 보냄) |
 | `cleared` | | 빈 화면으로 |
 
 ### 설정
@@ -281,7 +284,8 @@ void post(String json) {
 {
   path: string,          // 워크스페이스 기준 경로
   isNew?: true,          // 새 파일
-  pending?: true,        // 체크아웃 전이라 제안으로만 쌓음
+  pending?: true,        // 파일에는 반영하지 않고 제안으로만 쌓음(체크아웃 전이거나 '제안만' 모드)
+  saved?: true,          // 반영하고 저장까지 함(자동 모드)
   added: number, removed: number,
   truncated: boolean,    // 너무 커서 앞부분만 담음(줄 300개, 줄당 400자)
   hunks: {

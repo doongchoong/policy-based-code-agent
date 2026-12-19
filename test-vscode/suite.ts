@@ -465,6 +465,65 @@ export async function run(): Promise<void> {
     }
   });
 
+  await test('컨텍스트 사용량: 모델 응답마다 지금 대화 크기(입력 + 출력)와 컨텍스트 크기를 패널에 보낸다', async () => {
+    const settings = vscode.workspace.getConfiguration('codeAgent');
+    await settings.update('contextWindowTokens', 1000, vscode.ConfigurationTarget.Global);
+    api.provider.newChat();
+    try {
+      posted.length = 0;
+      queue.push(
+        { calls: [['read_file', { path: 'a.txt' }]], usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
+        { text: '끝', usage: { prompt_tokens: 150, completion_tokens: 50, total_tokens: 200 } },
+      );
+      await send('얼마나 썼어?');
+      assert.deepEqual(
+        posted.filter((m) => m.type === 'contextUsage').map(({ type, ...rest }) => rest),
+        [
+          { tokens: 120, window: 1000, source: 'setting' },
+          { tokens: 200, window: 1000, source: 'setting' },
+        ],
+      );
+      posted.length = 0;
+      await api.provider['onMessage']({ type: 'ready' });
+      assert.deepEqual(posted.filter((m) => m.type === 'contextUsage').at(-1), { type: 'contextUsage', tokens: 200, window: 1000, source: 'setting' }, '화면을 다시 만들면 다시 보냄');
+    } finally {
+      await settings.update('contextWindowTokens', undefined, vscode.ConfigurationTarget.Global);
+      api.provider.newChat();
+    }
+  });
+
+  await test('세션 한도: 질문 도중 한도에 닿으면 다음 요청을 하지 않고 멈추고, 그 대화에는 더 보내지 않는다', async () => {
+    const settings = vscode.workspace.getConfiguration('codeAgent');
+    await settings.update('contextWindowTokens', 300, vscode.ConfigurationTarget.Global);
+    api.provider.newChat();
+    try {
+      posted.length = 0;
+      const before = requests.length;
+      queue.push(
+        { calls: [['read_file', { path: 'a.txt' }]], usage: { prompt_tokens: 150, completion_tokens: 50, total_tokens: 200 } },
+        { calls: [['read_file', { path: 'a.txt' }]], usage: { prompt_tokens: 280, completion_tokens: 40, total_tokens: 320 } },
+        { text: '여기까지 오면 안 됨' },
+      );
+      // 오류가 나는 것이 기대 결과라 send 도우미(오류면 실패) 대신 직접 부른다.
+      await api.provider.send('한도 시험');
+      assert.equal(requests.length - before, 2, '한도를 넘은 뒤에는 요청하지 않음');
+      const err = posted.find((m) => m.type === 'error');
+      assert.ok(err && /세션 한도\(300토큰\)/.test(err.text) && err.action === 'newChat', JSON.stringify(err));
+      queue.length = 0;
+
+      posted.length = 0;
+      await api.provider['onMessage']({ type: 'send', text: '하나 더' });
+      assert.equal(requests.length - before, 2, '한도에 닿은 대화에는 보내지 않음');
+      assert.ok(posted.some((m) => m.type === 'error' && m.action === 'newChat'));
+      assert.ok(posted.some((m) => m.type === 'restoreInput' && m.text === '하나 더'), '질문은 입력창에 그대로');
+      assert.ok(!posted.some((m) => m.type === 'user'), '말풍선도 그리지 않음');
+    } finally {
+      queue.length = 0;
+      await settings.update('contextWindowTokens', undefined, vscode.ConfigurationTarget.Global);
+      api.provider.newChat();
+    }
+  });
+
   await test('보낸 대화가 기준을 넘으면 새 대화를 한 번만 권한다', async () => {
     const settings = vscode.workspace.getConfiguration('codeAgent');
     await settings.update('newChatSuggestTokens', 100, vscode.ConfigurationTarget.Global);
@@ -1184,6 +1243,118 @@ export async function run(): Promise<void> {
     await hostCall({ type: 'rewind', turn: -1 });
     await hostCall({ type: 'rewind', turn: 7 });
     assert.ok(!posted.some((m) => m.type === 'restoreInput'), '없는 질문이면 되돌리지 않는다');
+  });
+
+  const lastChanges = (): Json[] => posted.filter((m) => m.type === 'changes').at(-1)?.items ?? [];
+  const changeOf = (rel: string) => lastChanges().find((c: Json) => c.rel === rel);
+
+  await test("작업 모드 '제안만': 쓰기 가능한 파일도 건드리지 않고, 새 파일도 만들지 않고 제안으로 쌓는다. 적용하면 반영한다", async () => {
+    fs.writeFileSync(p('mode-s.txt'), 'sss\n');
+    posted.length = 0;
+    await settingsG.update('editMode', 'suggest', vscode.ConfigurationTarget.Global);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.ok(posted.some((m) => m.type === 'editMode' && m.mode === 'suggest' && m.chosen === 'suggest'), '패널에 모드를 알린다');
+    await api.provider.newChat();
+    queue.push(
+      { calls: [['plan_edits', { paths: ['mode-s.txt'] }], ['edit_file', { path: 'mode-s.txt', old_string: 'sss', new_string: 'SSS' }], ['write_file', { path: 'mode-new.txt', content: 'nn\n' }]] },
+      { calls: [['read_file', { path: 'mode-s.txt' }]] },
+      { text: '끝' },
+    );
+    const asked: string[][] = [];
+    const sub = api.provider.onDidRequestCheckout((e) => asked.push(e.paths));
+    await send('제안만 모드');
+    sub.dispose();
+    const [plan, edit, write, read] = toolResults();
+    assert.match(plan, /작업 모드가 '제안만'/);
+    assert.match(edit, /^\{"status":"proposed","action":"edit","path":"mode-s.txt"\}/);
+    assert.match(write, /^\{"status":"proposed","action":"create","path":"mode-new.txt"\}/);
+    assert.match(read, /적용하지 않은 제안 내용[\s\S]*SSS/);
+    assert.deepEqual(asked, [], '체크아웃을 요청하지 않는다');
+    assert.equal(await docText('mode-s.txt'), 'sss\n', '편집기에도 반영하지 않는다');
+    assert.ok(!fs.existsSync(p('mode-new.txt')), '새 파일을 만들지 않는다');
+    assert.deepEqual([changeOf('mode-s.txt')?.status, changeOf('mode-s.txt')?.suggested], ['pending', true]);
+    assert.deepEqual([changeOf('mode-new.txt')?.isNew, changeOf('mode-new.txt')?.suggested], [true, true]);
+    // 이미 제안한 새 파일은 write_file로 다시 만들지 않는다.
+    assert.match(await api.changes.apply('mode-s.txt'), /적용했습니다\(저장 전 상태\)/);
+    assert.equal(await docText('mode-s.txt'), 'SSS\n');
+    assert.match(await api.changes.apply('mode-new.txt'), /새 파일을 만들었습니다/);
+    assert.equal(await docText('mode-new.txt'), 'nn\n');
+    assert.equal(api.changes.get('mode-new.txt')?.status, 'applied');
+  });
+
+  await test("작업 모드 '자동': 고친 직후 저장하고, 개발자가 저장하지 않은 변경이 있던 파일은 저장하지 않는다. 되돌리면 디스크도 되돌린다", async () => {
+    fs.writeFileSync(p('auto-a.txt'), 'aaa\n');
+    fs.writeFileSync(p('auto-b.txt'), 'bbb\n');
+    await settingsG.update('editMode', 'auto', vscode.ConfigurationTarget.Global);
+    await new Promise((r) => setTimeout(r, 300));
+    await api.provider.newChat();
+    // 개발자가 auto-b.txt를 고치고 저장하지 않았다.
+    const docB = await vscode.workspace.openTextDocument(p('auto-b.txt'));
+    const mine = new vscode.WorkspaceEdit();
+    mine.insert(docB.uri, new vscode.Position(1, 0), 'mine\n');
+    await vscode.workspace.applyEdit(mine);
+    queue.push(
+      {
+        calls: [
+          ['edit_file', { path: 'auto-a.txt', old_string: 'aaa', new_string: 'AAA' }],
+          ['edit_file', { path: 'auto-b.txt', old_string: 'bbb', new_string: 'BBB' }],
+          ['write_file', { path: 'auto-new.txt', content: 'new\n' }],
+        ],
+      },
+      { calls: [['edit_file', { path: 'auto-a.txt', old_string: 'AAA', new_string: 'AAAA' }]] },
+      { text: '끝' },
+    );
+    await send('자동 모드');
+    const [a1, b1, w1, a2] = toolResults();
+    assert.match(a1, /편집하고 저장했습니다: auto-a\.txt/);
+    assert.match(b1, /저장하지 않은 변경이 있던 파일이라 저장하지 않았습니다/);
+    assert.match(w1, /새 파일을 만들고 저장했습니다: auto-new\.txt/);
+    assert.match(a2, /편집하고 저장했습니다/, '에이전트가 저장한 파일은 다시 고쳐도 저장한다');
+    assert.equal(fs.readFileSync(p('auto-a.txt'), 'utf8'), 'AAAA\n');
+    assert.equal(fs.readFileSync(p('auto-b.txt'), 'utf8'), 'bbb\n', '개발자 변경이 있던 파일은 디스크 그대로');
+    assert.equal(await docText('auto-b.txt'), 'BBB\nmine\n');
+    assert.equal(fs.readFileSync(p('auto-new.txt'), 'utf8'), 'new\n');
+    assert.deepEqual([changeOf('auto-a.txt')?.saved, changeOf('auto-b.txt')?.saved], [true, false]);
+    const savedDiff = posted.find((m) => m.type === 'toolEnd' && m.diff?.path === 'auto-a.txt')?.diff;
+    assert.equal(savedDiff?.saved, true, '화면의 수정 내용 카드에 저장함 표시');
+
+    posted.length = 0;
+    await hostCall({ type: 'rewind', turn: 0 });
+    assert.equal(fs.readFileSync(p('auto-a.txt'), 'utf8'), 'aaa\n', '저장돼 있던 파일은 되돌린 뒤 저장까지');
+    assert.ok(!fs.existsSync(p('auto-new.txt')));
+    assert.equal(await docText('auto-b.txt'), 'bbb\nmine\n', '개발자 변경은 남기고 에이전트 수정만 되돌림');
+    assert.equal(fs.readFileSync(p('auto-b.txt'), 'utf8'), 'bbb\n');
+  });
+
+  await test("작업 모드 '자동': 읽기 전용 파일은 체크아웃된 것을 알아채고 버튼 없이 이어 간다", async () => {
+    fs.writeFileSync(p('auto-lock.txt'), 'lock\n');
+    fs.chmodSync(p('auto-lock.txt'), 0o444);
+    queue.push({ calls: [['edit_file', { path: 'auto-lock.txt', old_string: 'lock', new_string: 'LOCK' }]] }, { text: '끝' });
+    // 개발자가 형상관리에서 체크아웃했다(버튼은 누르지 않음).
+    const sub = api.provider.onDidRequestCheckout(() => setTimeout(() => fs.chmodSync(p('auto-lock.txt'), 0o644), 200));
+    await send('잠긴 파일 고쳐줘');
+    sub.dispose();
+    assert.ok(posted.some((m) => m.type === 'checkout' && m.watching === true), '카드에 알아채고 이어 간다고 안내');
+    assert.ok(posted.some((m) => m.type === 'checkoutResolved' && m.answer === 'detected'));
+    assert.match(toolResults()[0], /편집하고 저장했습니다: auto-lock\.txt/);
+    assert.equal(fs.readFileSync(p('auto-lock.txt'), 'utf8'), 'LOCK\n');
+  });
+
+  await test("작업 모드: 정책(maxEditMode)이 상한이면 '자동'을 골라도 '검토'로 동작한다", async () => {
+    fs.writeFileSync(p('cap.txt'), 'cap\n');
+    configExtra = { maxEditMode: 'review' };
+    try {
+      await api.provider.newChat();
+      queue.push({ calls: [['edit_file', { path: 'cap.txt', old_string: 'cap', new_string: 'CAP' }]] }, { text: '끝' });
+      await send('정책 상한');
+      assert.match(toolResults()[0], /저장 전 상태입니다/);
+      assert.equal(fs.readFileSync(p('cap.txt'), 'utf8'), 'cap\n', '저장하지 않는다');
+      const em = posted.filter((m) => m.type === 'editMode').at(-1);
+      assert.deepEqual([em?.mode, em?.chosen, em?.max], ['review', 'auto', 'review']);
+    } finally {
+      configExtra = {};
+      await settingsG.update('editMode', undefined, vscode.ConfigurationTarget.Global);
+    }
   });
 
   await test('새 대화는 시스템 프롬프트부터 다시 시작한다', async () => {

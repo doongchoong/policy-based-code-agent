@@ -60,6 +60,7 @@
     warn: ['M8 2.5 14 13.2H2Z', 'M8 6.5v3', 'M8 11.3v.2'],
     info: ['M8 14a6 6 0 1 0 0-12 6 6 0 0 0 0 12Z', 'M8 7.3v3.7', 'M8 5v.2'],
     lock: ['M5 7V5.2a3 3 0 0 1 6 0V7', 'M3.8 7h8.4v6.5H3.8Z'],
+    bolt: ['M9.2 1.8 3.8 9h4l-1 5.2L12.2 7h-4Z'],
     tool: ['M9.8 3.2a3 3 0 0 0 3 4.1l-5.5 5.5a1.5 1.5 0 0 1-2.1-2.1l5.5-5.5a3 3 0 0 0-.9-2Z'],
     book: ['M3 3.2h4a1.5 1.5 0 0 1 1 .4v9.6a1.5 1.5 0 0 0-1-.4H3Z', 'M13 3.2H9a1.5 1.5 0 0 0-1 .4v9.6a1.5 1.5 0 0 1 1-.4h4Z'],
     plug: ['M6 2.5v3', 'M10 2.5v3', 'M4.5 5.5h7v2.5a3.5 3.5 0 0 1-7 0Z', 'M8 11.5v2'],
@@ -247,7 +248,7 @@
   const changesTitle = el('span', 'ca-changes-title', '변경 세트');
   const changesCount = el('span', 'ca-count');
   changesToggle.append(changesTitle, changesCount);
-  const applyAllBtn = button('ca-text-btn', '모두 적용', undefined, '체크아웃 대기 중인 제안을 모두 적용');
+  const applyAllBtn = button('ca-text-btn', '모두 적용', undefined, '적용하지 않은 수정 제안을 모두 편집기에 반영');
   changesHead.append(changesToggle, applyAllBtn);
   const changeList = el('ul', 'ca-changes-list');
   changes.append(changesHead, changeList);
@@ -272,7 +273,37 @@
   compressBtn.append(el('span', 'ca-switch'), el('span', 'ca-compress-label', '대화 압축'));
   // @ 파일 첨부. 누르면 입력창에 @를 넣고 고르기 목록을 연다.
   const attachBtn = button('ca-attach', undefined, 'clip', '파일 첨부 (@)');
-  inputBar.append(compressBtn, attachBtn, hint, stopBtn, sendBtn);
+  // 컨텍스트 사용량: 지금 대화가 모델 컨텍스트를 몇 % 쓰는지. 호스트가 contextUsage를 보내야 나타난다.
+  const ctxUsage = el('span', 'ca-ctx-usage');
+  ctxUsage.hidden = true;
+  const ctxRing = document.createElementNS(SVG, 'svg');
+  ctxRing.setAttribute('viewBox', '0 0 16 16');
+  ctxRing.setAttribute('aria-hidden', 'true');
+  ctxRing.setAttribute('class', 'ca-ctx-ring');
+  const CTX_R = 6;
+  const CTX_LEN = 2 * Math.PI * CTX_R;
+  const ctxTrack = document.createElementNS(SVG, 'circle');
+  const ctxFill = document.createElementNS(SVG, 'circle');
+  for (const [c, cls] of [[ctxTrack, 'ca-ctx-track'], [ctxFill, 'ca-ctx-fill']]) {
+    c.setAttribute('cx', '8');
+    c.setAttribute('cy', '8');
+    c.setAttribute('r', String(CTX_R));
+    c.setAttribute('class', cls);
+    ctxRing.append(c);
+  }
+  const ctxText = el('span', 'ca-ctx-text');
+  ctxUsage.append(ctxRing, ctxText);
+  // 작업 모드(제안만·검토·자동). 호스트가 editMode를 보내야 나타난다. 누르면 고르는 목록이 뜬다.
+  const modeBtn = /** @type {HTMLButtonElement} */ (el('button', 'ca-mode'));
+  modeBtn.type = 'button';
+  modeBtn.hidden = true;
+  modeBtn.setAttribute('aria-haspopup', 'menu');
+  modeBtn.setAttribute('aria-expanded', 'false');
+  const modeMenu = el('div', 'ca-mode-menu');
+  modeMenu.hidden = true;
+  modeMenu.setAttribute('role', 'menu');
+  modeMenu.setAttribute('aria-label', '작업 모드');
+  inputBar.append(compressBtn, attachBtn, modeBtn, hint, ctxUsage, stopBtn, sendBtn);
   // @ 고르기 목록(입력창 위에 뜬다)
   const picker = el('div', 'ca-picker');
   picker.hidden = true;
@@ -290,7 +321,7 @@
   const ctxToggle = button('ca-ctx-toggle', undefined, 'x', '이번 질문에서 빼기');
   ctxChip.append(icon('file'), ctxName, ctxLoc, ctxSel, ctxToggle);
   ctxRow.append(ctxChip, attachRow);
-  inputWrap.append(picker, ctxRow, input, inputBar);
+  inputWrap.append(picker, modeMenu, ctxRow, input, inputBar);
   composer.append(inputWrap);
 
   // 할 일 목록(모델이 todo_write로 적은 것). 입력창 바로 위에 고정해 진행 상황을 보인다.
@@ -764,7 +795,7 @@
    * 파일 하나의 수정 내용 카드. 줄은 파일 확장자로 고른 언어로 칠하고(모르면 내용으로 추정),
    * 짝을 이룬 -/+ 줄에서 바뀐 글자는 진하게 표시한다.
    * @param {{path: string, added: number, removed: number, truncated: boolean, isNew?: boolean, pending?: boolean,
-   *   deleted?: boolean,
+   *   deleted?: boolean, saved?: boolean,
    *   hunks: {a: number, b: number, lines: {k: string, s: string, a?: number, b?: number, m?: [number, number]}[]}[]}} d
    */
   function renderDiff(d) {
@@ -776,11 +807,16 @@
     file.addEventListener('click', () => host.post({ type: 'openFile', path: d.path, line: firstChange?.b ?? firstChange?.a }));
     head.append(file, diffStat(d, 'ca-diff-stat'));
     if (d.isNew) head.append(el('span', 'ca-badge', '새 파일'));
+    if (d.saved) {
+      const b = el('span', 'ca-badge ca-badge-ok', '저장함');
+      b.title = '작업 모드가 자동이라 반영하고 저장까지 했습니다';
+      head.append(b);
+    }
     if (d.pending) {
       const b = el('span', 'ca-badge ca-badge-warn', d.deleted ? '삭제 제안' : '제안');
       b.title = d.deleted
         ? '파일은 그대로 두고 변경 세트에 삭제 제안으로 쌓았습니다. 변경 세트에서 적용해야 지워집니다'
-        : '체크아웃 전이라 파일에는 반영하지 않고 변경 세트에 제안으로 쌓았습니다';
+        : '파일에는 반영하지 않고 변경 세트에 제안으로 쌓았습니다. 변경 세트에서 적용해야 반영됩니다';
       head.append(b);
     }
     const cmp = button('ca-text-btn', '비교', undefined, '파일 전체를 비교 화면으로 열기');
@@ -900,11 +936,12 @@
 
   const CHECKOUT_RESULT = {
     continue: '체크아웃 완료, 계속 진행',
+    detected: '체크아웃을 알아채고 계속 진행',
     suggest: '제안으로만 받음',
     timeout: '응답이 없어 제안으로만 받음',
   };
 
-  /** @param {{id: string, paths: string[], retry: boolean}} m */
+  /** @param {{id: string, paths: string[], retry: boolean, watching?: boolean}} m */
   function addCheckout(m) {
     const card = el('div', 'ca-card ca-card-warn');
     const head = el('div', 'ca-card-head');
@@ -912,7 +949,9 @@
     const text = el(
       'div',
       'ca-card-text',
-      '아래 파일은 읽기 전용입니다. 형상관리에서 체크아웃한 뒤 계속을 누르세요. 체크아웃하지 않으면 수정 내용은 변경 세트에 제안으로만 쌓입니다.',
+      m.watching
+        ? '아래 파일은 읽기 전용입니다. 형상관리에서 체크아웃하면 알아채고 바로 이어 갑니다. 체크아웃하지 않으면 수정 내용은 변경 세트에 제안으로만 쌓입니다.'
+        : '아래 파일은 읽기 전용입니다. 형상관리에서 체크아웃한 뒤 계속을 누르세요. 체크아웃하지 않으면 수정 내용은 변경 세트에 제안으로만 쌓입니다.',
     );
     const files = el('div', 'ca-card-files');
     for (const p of m.paths) files.append(fileButton(p));
@@ -1063,14 +1102,20 @@
   }
 
   // ───────────── 변경 세트 ─────────────
-  const CHANGE_LABEL = { applied: '저장 전', pending: '체크아웃 대기', conflict: '충돌' };
+  /** @param {{status: string, isNew: boolean, suggested?: boolean, saved?: boolean}} c */
+  function editLabel(c) {
+    if (c.status === 'conflict') return '충돌';
+    if (c.status === 'pending') return c.isNew ? '새 파일 제안' : c.suggested ? '제안' : '체크아웃 대기';
+    if (c.isNew) return c.saved ? '새 파일' : '새 파일 · 저장 전';
+    return c.saved ? '저장함' : '저장 전';
+  }
   /** 삭제·이름 바꾸기 제안의 상태 이름 */
   const OP_LABEL = {
     delete: { pending: '삭제 제안', applied: '지움', conflict: '충돌' },
     rename: { pending: '이름 바꾸기 제안', applied: '옮김', conflict: '충돌' },
   };
   const APPLY_TITLE = {
-    edit: '체크아웃한 뒤 누르세요',
+    edit: '편집기에 반영합니다. 읽기 전용 파일이면 체크아웃한 뒤 누르세요',
     delete: '파일을 지웁니다(VS Code 설정에 따라 휴지통으로). 읽기 전용이면 지우지 않습니다',
     rename: '파일을 새 경로로 옮깁니다. 읽기 전용이면 옮기지 않습니다',
   };
@@ -1081,7 +1126,7 @@
   });
   applyAllBtn.addEventListener('click', () => host.post({ type: 'applyAll' }));
 
-  /** @param {{rel: string, status: 'applied'|'pending'|'conflict', isNew: boolean, kind?: 'edit'|'delete'|'rename', to?: string}[]} items */
+  /** @param {{rel: string, status: 'applied'|'pending'|'conflict', isNew: boolean, kind?: 'edit'|'delete'|'rename', to?: string, suggested?: boolean, saved?: boolean}[]} items */
   function renderChanges(items) {
     changeList.replaceChildren();
     changes.hidden = items.length === 0;
@@ -1094,8 +1139,8 @@
       const name = button('ca-change-name', undefined, undefined, kind === 'rename' && c.to ? `${c.rel} → ${c.to}` : `${c.rel} 열기`);
       appendPathLabel(name, c.rel, kind === 'rename' ? c.to : undefined, 'ca-change-file', 'ca-change-dir');
       name.addEventListener('click', () => host.post({ type: 'open', rel: c.rel }));
-      const label = kind === 'edit' ? (c.isNew ? '새 파일' : CHANGE_LABEL[c.status]) : OP_LABEL[kind][c.status];
-      const badge = el('span', `ca-badge${kind !== 'edit' && c.status === 'pending' ? ' ca-badge-warn' : ''}`, label);
+      const label = kind === 'edit' ? editLabel(c) : OP_LABEL[kind][c.status];
+      const badge = el('span', `ca-badge${kind !== 'edit' && c.status === 'pending' ? ' ca-badge-warn' : ''}${kind === 'edit' && c.saved ? ' ca-badge-ok' : ''}`, label);
       const actions = el('span', 'ca-change-actions');
       // 적용 전 이름 바꾸기는 내용이 같아 비교할 것이 없다(이름을 누르면 열림).
       if (!(kind === 'rename' && c.status !== 'applied')) {
@@ -1120,6 +1165,35 @@
 
   // ───────────── 머리줄 ─────────────
   /** 182000 → 182K @param {number} n */
+  /**
+   * 입력창 아래 "컨텍스트 N%". tokens는 지금 대화의 크기(마지막 요청의 입력+출력), size는 세션 한도(0이면 모름),
+   * source는 한도의 출처(policy: 정책, setting: 설정, model: 모델 크기).
+   * @param {number} tokens @param {number} size @param {string} [source]
+   */
+  function renderContextUsage(tokens, size, source) {
+    ctxUsage.hidden = !(tokens > 0);
+    if (ctxUsage.hidden) return;
+    let label;
+    if (size > 0) {
+      const pct = Math.min(100, (tokens / size) * 100);
+      const shown = pct > 0 && pct < 1 ? '1% 미만' : `${Math.round(pct)}%`;
+      ctxText.textContent = pct > 0 && pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+      ctxFill.setAttribute('stroke-dasharray', `${(CTX_LEN * pct) / 100} ${CTX_LEN}`);
+      ctxRing.style.display = '';
+      ctxUsage.classList.toggle('ca-ctx-high', pct >= 80);
+      const of = source === 'policy' ? '정책이 정한 세션 한도' : source === 'setting' ? '설정한 세션 한도' : '모델 컨텍스트';
+      label = `이 대화가 ${of} 중 ${shown} 사용 중 (${tokens.toLocaleString()} / ${size.toLocaleString()} 토큰)`;
+      if (pct >= 100) label += '. 한도에 닿아 새 대화를 시작해야 합니다.';
+    } else {
+      ctxText.textContent = `${compact(tokens)} 토큰`;
+      ctxRing.style.display = 'none';
+      ctxUsage.classList.remove('ca-ctx-high');
+      label = `지금 대화 크기 ${tokens.toLocaleString()} 토큰. 모델의 컨텍스트 크기를 몰라 %는 보이지 않습니다.`;
+    }
+    ctxUsage.title = label;
+    ctxUsage.setAttribute('aria-label', label);
+  }
+
   function compact(n) {
     if (!Number.isFinite(n)) return '?';
     if (n >= 1e6) return `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}M`;
@@ -1199,6 +1273,96 @@
   }
 
   compressBtn.addEventListener('click', () => host.post({ type: 'setCompression', on: !state.compression }));
+
+  // ───────────── 작업 모드 ─────────────
+  /** 모드 순서(뒤로 갈수록 개발자 확인 없이 더 많이 한다). 이름은 호스트(chatView.ts)와 같게 */
+  const EDIT_MODES = ['suggest', 'review', 'auto'];
+  const EDIT_MODE_INFO = {
+    suggest: { name: '제안만', icon: 'list', desc: '파일은 그대로 두고 고칠 내용을 변경 세트에 제안으로 쌓습니다. 보고 적용하세요.' },
+    review: { name: '검토', icon: 'pencil', desc: '편집기에 반영하고 저장은 직접 합니다. 읽기 전용 파일은 체크아웃한 뒤 계속을 누릅니다.' },
+    auto: { name: '자동', icon: 'bolt', desc: '편집기에 반영하고 바로 저장합니다. 체크아웃하면 알아채고 이어 갑니다.' },
+  };
+  /** @type {{mode: string, chosen: string, forced?: string, max?: string} | null} */
+  let editMode = null;
+
+  /** 정책이 허용하는 모드인지 */
+  function modeAllowed(/** @type {string} */ mode) {
+    if (!editMode) return true;
+    if (editMode.forced) return mode === editMode.forced;
+    return !editMode.max || EDIT_MODES.indexOf(mode) <= EDIT_MODES.indexOf(editMode.max);
+  }
+
+  function renderEditMode() {
+    if (!editMode) return;
+    const info = /** @type {any} */ (EDIT_MODE_INFO)[editMode.mode] ?? EDIT_MODE_INFO.review;
+    const locked = !!editMode.forced;
+    modeBtn.hidden = false;
+    modeBtn.className = `ca-mode ca-mode-${editMode.mode}`;
+    modeBtn.replaceChildren(icon(locked ? 'lock' : info.icon), el('span', 'ca-mode-label', info.name));
+    let title = `작업 모드: ${info.name}. ${info.desc}`;
+    if (locked) title += ' 정책이 이 모드로 정했습니다.';
+    else if (editMode.chosen !== editMode.mode) {
+      const chosen = /** @type {any} */ (EDIT_MODE_INFO)[editMode.chosen]?.name ?? editMode.chosen;
+      title += ` ('${chosen}'을(를) 골랐지만 정책이 '${info.name}'까지만 허용합니다.)`;
+    }
+    modeBtn.title = title;
+    modeBtn.setAttribute('aria-label', title);
+    if (!modeMenu.hidden) fillModeMenu();
+  }
+
+  function fillModeMenu() {
+    modeMenu.replaceChildren(el('div', 'ca-mode-menu-head', '작업 모드'));
+    for (const mode of EDIT_MODES) {
+      const info = /** @type {any} */ (EDIT_MODE_INFO)[mode];
+      const allowed = modeAllowed(mode);
+      const current = editMode?.mode === mode;
+      const item = /** @type {HTMLButtonElement} */ (el('button', `ca-mode-item${current ? ' ca-current' : ''}`));
+      item.type = 'button';
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(current));
+      item.disabled = !allowed;
+      const text = el('span', 'ca-mode-item-text');
+      text.append(el('span', 'ca-mode-item-name', info.name), el('span', 'ca-mode-item-desc', allowed ? info.desc : '정책이 허용하지 않는 모드입니다.'));
+      item.append(icon(info.icon), text, current ? icon('check') : el('span', 'ca-mode-item-pad'));
+      item.addEventListener('click', () => {
+        closeModeMenu();
+        if (!current) host.post({ type: 'setEditMode', mode });
+      });
+      modeMenu.append(item);
+    }
+  }
+
+  function closeModeMenu() {
+    if (modeMenu.hidden) return;
+    modeMenu.hidden = true;
+    modeBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  modeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!modeMenu.hidden) return closeModeMenu();
+    closePicker();
+    fillModeMenu();
+    modeMenu.hidden = false;
+    modeBtn.setAttribute('aria-expanded', 'true');
+    /** @type {HTMLButtonElement | null} */ (modeMenu.querySelector('.ca-current, .ca-mode-item:not(:disabled)'))?.focus();
+  });
+  modeMenu.addEventListener('keydown', (e) => {
+    const items = /** @type {HTMLButtonElement[]} */ ([...modeMenu.querySelectorAll('.ca-mode-item:not(:disabled)')]);
+    const at = items.indexOf(/** @type {any} */ (document.activeElement));
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closeModeMenu();
+      modeBtn.focus();
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const next = items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
+      next?.focus();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (!modeMenu.hidden && !modeMenu.contains(/** @type {Node} */ (e.target))) closeModeMenu();
+  });
 
   ctxToggle.addEventListener('click', () => {
     state.ctxOff = !state.ctxOff;
@@ -1942,6 +2106,20 @@
       return rlBlock(title, text, `ca-rl-msg ca-rl-msg-${msg.role}`);
     };
 
+    // 툴 정의는 요청 본문에서는 messages와 따로 가지만, 서버가 모델 입력을 만들 때 대개 시스템 프롬프트 앞쪽에 넣는다.
+    // 그래서 모델이 보는 순서대로 메시지보다 먼저 보여 준다.
+    if (Array.isArray(m.tools) && m.tools.length) {
+      const tools = /** @type {HTMLDetailsElement} */ (el('details', 'ca-rl-same'));
+      tools.append(el('summary', '', `툴 정의 ${m.tools.length}개 (요청마다 똑같이 보냄)`));
+      tools.addEventListener('toggle', () => {
+        if (tools.open && tools.childElementCount === 1) {
+          for (const t of m.tools) {
+            tools.append(rlBlock(String(t.function?.name ?? ''), JSON.stringify(t.function ?? t, null, 2), 'ca-rl-msg'));
+          }
+        }
+      });
+      d.append(tools);
+    }
     let i = 0;
     while (i < messages.length) {
       if (fresh[i]) {
@@ -1960,18 +2138,6 @@
         if (group.open && group.childElementCount === 1) for (let k = from; k < to; k++) group.append(block(messages[k], k));
       });
       d.append(group);
-    }
-    if (Array.isArray(m.tools) && m.tools.length) {
-      const tools = /** @type {HTMLDetailsElement} */ (el('details', 'ca-rl-same'));
-      tools.append(el('summary', '', `툴 정의 ${m.tools.length}개 (요청마다 함께 보냄)`));
-      tools.addEventListener('toggle', () => {
-        if (tools.open && tools.childElementCount === 1) {
-          for (const t of m.tools) {
-            tools.append(rlBlock(String(t.function?.name ?? ''), JSON.stringify(t.function ?? t, null, 2), 'ca-rl-msg'));
-          }
-        }
-      });
-      d.append(tools);
     }
   }
 
@@ -2120,6 +2286,12 @@
         state.compression = m.on === true;
         renderCompression();
         break;
+      case 'editMode':
+        if (typeof m.mode === 'string' && Object.hasOwn(EDIT_MODE_INFO, m.mode)) {
+          editMode = { mode: m.mode, chosen: typeof m.chosen === 'string' ? m.chosen : m.mode, ...(m.forced ? { forced: m.forced } : {}), ...(m.max ? { max: m.max } : {}) };
+          renderEditMode();
+        }
+        break;
       case 'agent':
         // 이미 그린 답변의 이름·그림도 바꾼다.
         state.agentName = typeof m.name === 'string' ? m.name.trim().slice(0, 40) : '';
@@ -2190,7 +2362,11 @@
           input.focus();
         }
         break;
+      case 'contextUsage':
+        renderContextUsage(Number(m.tokens) || 0, Number(m.window) || 0, typeof m.source === 'string' ? m.source : undefined);
+        break;
       case 'cleared':
+        renderContextUsage(0, 0);
         resetLog();
         state.connected = false;
         status.model = status.source = status.rate = '';

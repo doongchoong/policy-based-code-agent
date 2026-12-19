@@ -4,6 +4,7 @@ import type { Tool, ToolOutput } from '../core/agent';
 import { diffLines } from '../core/diff';
 import type { PathGuard, ResolvedPath } from '../core/pathGuard';
 import { applyReplacement, numberLines, planReplace } from '../core/textEdit';
+import type { EditMode } from '../core/settings';
 import { abortError } from '../core/types';
 import { isWritable, proposalName, type ChangeSet } from './changeSet';
 import type { CheckoutPrompter } from './checkout';
@@ -20,7 +21,11 @@ export interface ToolContext {
    * 끈 툴을 가리키지 않으려고 쓴다. 없으면 모두 켠 것으로 본다.
    */
   has?: (name: string) => boolean;
+  /** 지금 작업 모드(정책을 씌운 값). 고칠 때마다 읽어서, 대화 중에 바꿔도 다음 편집부터 따른다. 없으면 review */
+  mode?: () => EditMode;
 }
+
+const modeOf = (ctx: ToolContext): EditMode => ctx.mode?.() ?? 'review';
 
 const MAX_READ_BYTES = 2_000_000;
 const GLOB_MAX = 200;
@@ -74,7 +79,7 @@ async function documentText(abs: string): Promise<string> {
 }
 
 /**
- * 모델에게 보여 줄 파일 내용(read_file과 질문 첨부가 같이 쓴다). 체크아웃 대기 중인 제안이 있으면 그 내용을,
+ * 모델에게 보여 줄 파일 내용(read_file과 질문 첨부가 같이 쓴다). 적용하지 않은 수정 제안이 있으면 그 내용을,
  * 아니면 편집기의 저장 전 내용까지 읽는다. 워크스페이스 밖·막힌 경로·바이너리·너무 큰 파일은 거절한다.
  */
 export async function readTextForModel(
@@ -108,12 +113,16 @@ async function requestCheckout(ctx: ToolContext, files: ResolvedPath[], signal: 
   let remaining = files.filter((f) => !isWritable(f.abs));
   let retry = false;
   while (remaining.length) {
+    const left = remaining;
+    // 자동 모드는 체크아웃이 끝난 것을 알아채고 버튼 없이 이어 간다.
+    const ready = modeOf(ctx) === 'auto' ? () => left.every((f) => isWritable(f.abs)) : undefined;
     const answer = await ctx.checkout.ask(
       remaining.map((f) => f.rel),
       retry,
       signal,
+      ready,
     );
-    if (answer !== 'continue') {
+    if (answer !== 'continue' && answer !== 'detected') {
       for (const f of remaining) ctx.suggestOnly.add(f.rel);
       return;
     }
@@ -128,7 +137,7 @@ function withDiff(
   path: string,
   before: string,
   after: string,
-  extra: { pending?: boolean; isNew?: boolean; deleted?: boolean } = {},
+  extra: { pending?: boolean; isNew?: boolean; deleted?: boolean; saved?: boolean } = {},
 ): ToolOutput {
   return { text, display: { diff: { path, ...extra, ...diffLines(before, after) } } };
 }
@@ -167,6 +176,22 @@ function pendingResult(rel: string): string {
 체크아웃 전이라 파일은 그대로 두고 수정 내용을 변경 세트에 제안으로 쌓았습니다. 이 파일을 계속 고쳐도 됩니다.`;
 }
 
+function suggestedResult(rel: string, isNew = false): string {
+  return `${JSON.stringify({ status: 'proposed', action: isNew ? 'create' : 'edit', path: rel })}
+작업 모드가 '제안만'이라 파일은 ${isNew ? '만들지 않고' : '그대로 두고'} 수정 내용을 변경 세트에 제안으로 쌓았습니다. 이 파일을 계속 고쳐도 됩니다. 작업이 끝나면 개발자에게 변경 세트에서 보고 적용하라고 안내합니다.`;
+}
+
+/**
+ * 자동 모드: 고친 파일을 저장한다. mayAutoSave는 고치기 전에 본 값이다(개발자가 저장하지 않은 변경이 있던 파일은 저장하지 않는다).
+ * 돌려주는 글은 모델에게 주는 결과 끝에 붙는다.
+ */
+async function autoSave(ctx: ToolContext, rel: string, uri: vscode.Uri, mayAutoSave: boolean): Promise<{ saved: boolean; note: string }> {
+  if (!mayAutoSave) return { saved: false, note: '개발자가 저장하지 않은 변경이 있던 파일이라 저장하지 않았습니다. 저장은 개발자가 합니다' };
+  const doc = await vscode.workspace.openTextDocument(uri);
+  if (!(await ctx.changes.save(rel, doc))) return { saved: false, note: '저장하지 못했습니다(저장 전 상태). 저장은 개발자가 합니다' };
+  return { saved: true, note: '' };
+}
+
 // ---------- 툴 ----------
 
 export function createLocalTools(ctx: ToolContext): Tool[] {
@@ -177,7 +202,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
     name: 'read_file',
     readOnly: true,
     description:
-      '워크스페이스 파일을 줄 번호와 함께 읽는다. 체크아웃 대기 중인 제안이 있는 파일은 제안이 반영된 내용을 돌려준다. 긴 파일은 offset(시작 줄, 1부터)과 limit(줄 수)로 나눠 읽는다.',
+      '워크스페이스 파일을 줄 번호와 함께 읽는다. 적용하지 않은 수정 제안이 있는 파일은 제안이 반영된 내용을 돌려준다. 긴 파일은 offset(시작 줄, 1부터)과 limit(줄 수)로 나눠 읽는다.',
     parameters: {
       type: 'object',
       properties: {
@@ -188,9 +213,11 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       required: ['path'],
     },
     async run(args) {
-      const { text, pending } = await readTextForModel(ctx.guard, ctx.changes, reqString(args, 'path'));
+      const { rel, text, pending } = await readTextForModel(ctx.guard, ctx.changes, reqString(args, 'path'));
       const body = numberLines(text, optInt(args, 'offset', 1), optInt(args, 'limit', 2000));
-      return pending ? `(체크아웃 대기 중인 제안 내용입니다)\n${body}` : body;
+      if (!pending) return body;
+      const what = ctx.changes.get(rel)?.suggested ? '적용하지 않은 제안' : '체크아웃 대기 중인 제안';
+      return `(${what} 내용입니다)\n${body}`;
     },
   };
 
@@ -323,17 +350,21 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
           lines.push(`${p}: 오류 - ${e instanceof Error ? e.message : String(e)}`);
         }
       }
+      const mode = modeOf(ctx);
       const needCheckout = resolved.filter(
         (r) => r.exists && !isWritable(r.abs) && ctx.changes.pendingContent(r.rel) === undefined && !ctx.suggestOnly.has(r.rel),
       );
-      if (needCheckout.length) await requestCheckout(ctx, needCheckout, signal);
+      // '제안만' 모드는 파일을 건드리지 않으니 체크아웃도 요청하지 않는다.
+      if (needCheckout.length && mode !== 'suggest') await requestCheckout(ctx, needCheckout, signal);
+      if (mode === 'suggest') lines.push("작업 모드가 '제안만'입니다. 고치는 내용은 모두 변경 세트에 제안으로 쌓이고, 개발자가 보고 적용합니다.");
 
       for (const r of resolved) {
         const op = ctx.changes.unresolved(r.rel);
         if (op && op.kind !== 'edit') lines.push(`${r.rel}: ${proposalName(op)}이 있음 (적용하거나 버리기 전에는 고칠 수 없습니다)`);
+        else if (ctx.changes.pendingContent(r.rel) !== undefined) lines.push(`${r.rel}: 적용하지 않은 제안이 있음 (고치면 제안에 이어서 쌓입니다)`);
         else if (!r.exists) lines.push(canCreate ? `${r.rel}: 새 파일 (write_file로 만듭니다)` : `${r.rel}: 없는 파일`);
-        else if (ctx.changes.pendingContent(r.rel) !== undefined) lines.push(`${r.rel}: 체크아웃 대기 중인 제안이 있음 (고치면 제안에 이어서 쌓입니다)`);
-        else if (isWritable(r.abs)) lines.push(`${r.rel}: 쓰기 가능 (바로 고칠 수 있습니다)`);
+        else if (mode === 'suggest') lines.push(`${r.rel}: ${isWritable(r.abs) ? '쓰기 가능' : '읽기 전용'} (고치면 변경 세트에 제안으로 쌓입니다)`);
+        else if (isWritable(r.abs)) lines.push(`${r.rel}: 쓰기 가능 (${mode === 'auto' ? '바로 고치고 저장합니다' : '바로 고칠 수 있습니다'})`);
         else lines.push(`${r.rel}: 읽기 전용 (고치면 변경 세트에 제안으로 쌓입니다)`);
       }
       return lines.join('\n');
@@ -343,7 +374,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
   const editFile: Tool = {
     name: 'edit_file',
     description:
-      '파일에서 old_string을 new_string으로 바꾼다. old_string은 파일에서 정확히 한 곳이어야 한다(공백·들여쓰기 포함). 결과는 저장하지 않은 상태로 반영된다. 읽기 전용 파일이면 체크아웃을 요청하고, 체크아웃하지 않으면 {"status": "pending_checkout"}을 돌려주며 제안으로 쌓는다.',
+      '파일에서 old_string을 new_string으로 바꾼다. old_string은 파일에서 정확히 한 곳이어야 한다(공백·들여쓰기 포함). 작업 모드에 따라 편집기에 반영되거나(저장까지 할 수도 있다) 변경 세트에 제안으로 쌓인다. 어떻게 됐는지는 결과 글을 따른다. 읽기 전용 파일이면 체크아웃을 요청하고, 체크아웃하지 않으면 {"status": "pending_checkout"}을 돌려주며 제안으로 쌓는다.',
     parameters: {
       type: 'object',
       properties: {
@@ -361,15 +392,25 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       const uri = vscode.Uri.file(r.abs);
 
       // 이미 제안이 쌓인 파일은 제안에 이어서 고친다.
+      const mode = modeOf(ctx);
       const pending = ctx.changes.pendingContent(r.rel);
       if (pending !== undefined) {
         const next = applyReplacement(pending, planReplace(pending, oldStr, newStr));
-        ctx.changes.recordPending(r.rel, uri, ctx.changes.get(r.rel)!.original, next);
-        return withDiff(pendingResult(r.rel), r.rel, pending, next, { pending: true });
+        const c = ctx.changes.get(r.rel)!;
+        ctx.changes.recordPending(r.rel, uri, c.original, next, { suggested: mode === 'suggest' });
+        const text = c.suggested || mode === 'suggest' ? suggestedResult(r.rel, c.isNew) : pendingResult(r.rel);
+        return withDiff(text, r.rel, pending, next, { pending: true, ...(c.isNew ? { isNew: true } : {}) });
       }
 
       if (!r.exists) throw new Error(canCreate ? `파일이 없습니다: ${r.rel}. 새 파일은 write_file로 만드세요.` : `파일이 없습니다: ${r.rel}`);
       assertTextFile(r);
+
+      if (mode === 'suggest') {
+        const before = await documentText(r.abs);
+        const next = applyReplacement(before, planReplace(before, oldStr, newStr));
+        ctx.changes.recordPending(r.rel, uri, before, next, { suggested: true });
+        return withDiff(suggestedResult(r.rel), r.rel, before, next, { pending: true });
+      }
 
       if (!isWritable(r.abs)) {
         // 체크아웃을 요청하기 전에 바꿀 위치가 맞는지 먼저 확인한다.
@@ -387,24 +428,27 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       const doc = await vscode.workspace.openTextDocument(uri);
       const before = doc.getText();
       const rep = planReplace(before, oldStr, newStr);
+      const dirtyBefore = doc.isDirty;
+      const mayAutoSave = ctx.changes.mayAutoSave(r.rel, doc);
       const edit = new vscode.WorkspaceEdit();
       edit.replace(uri, new vscode.Range(doc.positionAt(rep.start), doc.positionAt(rep.end)), rep.text);
       if (!(await vscode.workspace.applyEdit(edit))) {
         throw new Error('편집기가 변경을 거부했습니다. 파일이 편집기에서 읽기 전용으로 열려 있으면 닫았다가 다시 시도하세요.');
       }
-      ctx.changes.recordApplied(r.rel, uri, before);
-      return withDiff(
-        `편집했습니다: ${r.rel} (저장 전 상태입니다. 저장은 개발자가 합니다)`,
-        r.rel,
-        before,
-        applyReplacement(before, rep),
-      );
+      ctx.changes.recordApplied(r.rel, uri, before, false, dirtyBefore);
+      if (mode !== 'auto') {
+        return withDiff(`편집했습니다: ${r.rel} (저장 전 상태입니다. 저장은 개발자가 합니다)`, r.rel, before, applyReplacement(before, rep));
+      }
+      const { saved, note } = await autoSave(ctx, r.rel, uri, mayAutoSave);
+      // 저장하며 포맷이 바뀌었을 수 있으니 지금 내용으로 보여 준다.
+      return withDiff(saved ? `편집하고 저장했습니다: ${r.rel}` : `편집했습니다: ${r.rel} (${note})`, r.rel, before, doc.getText(), saved ? { saved } : {});
     },
   };
 
   const writeFile: Tool = {
     name: 'write_file',
-    description: '새 파일을 만들고 내용을 저장 전 상태로 넣는다. 이미 있는 파일은 edit_file로 고친다. 형상관리 등록은 개발자가 직접 한다.',
+    description:
+      '새 파일을 만들고 내용을 넣는다. 작업 모드에 따라 저장 전 상태로 만들거나, 저장까지 하거나, 변경 세트에 새 파일 제안으로만 쌓는다. 이미 있는 파일은 edit_file로 고친다. 형상관리 등록은 개발자가 직접 한다.',
     parameters: {
       type: 'object',
       properties: {
@@ -419,20 +463,27 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       if (r.exists) throw new Error(`이미 있는 파일입니다: ${r.rel}. 기존 파일은 edit_file로 고치세요.`);
       const moving = ctx.changes.renameTargetOf(r.rel);
       if (moving) throw new Error(`${moving.rel}을(를) 이 경로로 옮기는 제안이 있습니다. 다른 경로를 쓰세요.`);
+      if (ctx.changes.pendingContent(r.rel) !== undefined) {
+        throw new Error(`${r.rel}은(는) 이미 새 파일로 제안했습니다. 내용을 고치려면 edit_file을 쓰세요.`);
+      }
 
       const uri = vscode.Uri.file(r.abs);
+      const mode = modeOf(ctx);
+      if (mode === 'suggest') {
+        ctx.changes.recordPending(r.rel, uri, '', content, { suggested: true, isNew: true });
+        return withDiff(suggestedResult(r.rel, true), r.rel, '', content, { pending: true, isNew: true });
+      }
       const edit = new vscode.WorkspaceEdit();
       edit.createFile(uri, { ignoreIfExists: false, overwrite: false });
       if (content) edit.insert(uri, new vscode.Position(0, 0), content);
       if (!(await vscode.workspace.applyEdit(edit))) throw new Error(`파일을 만들지 못했습니다: ${r.rel}`);
       ctx.changes.recordApplied(r.rel, uri, '', true);
-      return withDiff(
-        `새 파일을 만들었습니다: ${r.rel} (내용은 저장 전 상태입니다. 형상관리 등록은 개발자가 직접 합니다)`,
-        r.rel,
-        '',
-        content,
-        { isNew: true },
-      );
+      const after = mode === 'auto' ? await autoSave(ctx, r.rel, uri, true) : undefined;
+      const text = after?.saved
+        ? `새 파일을 만들고 저장했습니다: ${r.rel} (형상관리 등록은 개발자가 직접 합니다)`
+        : `새 파일을 만들었습니다: ${r.rel} (내용은 저장 전 상태입니다. 형상관리 등록은 개발자가 직접 합니다)`;
+      const shown = after?.saved ? (await vscode.workspace.openTextDocument(uri)).getText() : content;
+      return withDiff(text, r.rel, '', shown, { isNew: true, ...(after?.saved ? { saved: true } : {}) });
     },
   };
 

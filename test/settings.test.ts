@@ -9,9 +9,15 @@ import {
   normalizeSettings,
   readEndpoints,
   resolveConfig,
+  resolveContextWindow,
+  contextWindowOf,
+  overContextLimit,
+  ContextLimitError,
   SETTING_DEFAULTS,
   AGENT_NAME_MAX,
   AGENT_AVATARS,
+  EDIT_MODES,
+  effectiveEditMode,
   SETTING_KEYS,
   SettingsError,
 } from '../src/core/settings';
@@ -36,6 +42,29 @@ describe('설정 목록', () => {
     assert.equal(normalizeSettings({ agentAvatar: ' glasses ' }).agentAvatar, 'glasses');
     assert.equal(normalizeSettings({ agentAvatar: 'cat' }).agentAvatar, 'robot');
     assert.deepEqual([...AGENT_AVATARS], ['robot', 'glasses']);
+  });
+
+  it('작업 모드: 목록에 있는 값만, 아니면 검토(review)', () => {
+    assert.equal(normalizeSettings({}).editMode, 'review');
+    assert.equal(normalizeSettings({ editMode: ' auto ' }).editMode, 'auto');
+    assert.equal(normalizeSettings({ editMode: 'yolo' }).editMode, 'review');
+    assert.deepEqual([...EDIT_MODES], ['suggest', 'review', 'auto']);
+  });
+
+  it('작업 모드: 정책의 고정이 먼저, 그다음 상한(그보다 높으면 상한으로), 없으면 고른 모드', () => {
+    assert.equal(effectiveEditMode('auto'), 'auto');
+    assert.equal(effectiveEditMode('auto', { max: 'review' }), 'review');
+    assert.equal(effectiveEditMode('suggest', { max: 'review' }), 'suggest', '상한보다 낮은 모드는 그대로');
+    assert.equal(effectiveEditMode('review', { max: 'suggest' }), 'suggest');
+    assert.equal(effectiveEditMode('suggest', { forced: 'auto' }), 'auto', '고정은 고른 모드와 상관없이');
+    assert.equal(effectiveEditMode('auto', { forced: 'review', max: 'suggest' }), 'review', '고정이 상한보다 먼저');
+  });
+
+  it('작업 모드: package.json의 선택지와 화면의 모드 목록이 core 목록과 같다', () => {
+    const pkg = JSON.parse(readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
+    assert.deepEqual(pkg.contributes.configuration.properties['codeAgent.editMode'].enum, [...EDIT_MODES]);
+    const js = readFileSync(path.join(__dirname, '..', '..', 'media', 'chat.js'), 'utf8');
+    assert.match(js, new RegExp(`const EDIT_MODES = \\[${EDIT_MODES.map((m) => `'${m}'`).join(', ')}\\];`));
   });
 
   it('에이전트 그림: package.json의 선택지와 화면의 그림 목록이 core 목록과 같다', () => {
@@ -210,5 +239,77 @@ describe('resolveConfig', () => {
 
     const local = await resolveConfig({ llmUrl: llm, model: 'm' }, undefined);
     assert.equal(local.allowedTools, undefined, '원격 설정이 없으면 목록 없음(모든 툴)');
+  });
+
+  it('컨텍스트 크기: 서버마다 다른 이름(limit.context, context_length, max_model_len 등)을 읽고, 모르면 0', () => {
+    assert.equal(contextWindowOf({ id: 'a', limit: { context: 1000000, output: 384000 } }), 1000000);
+    assert.equal(contextWindowOf({ id: 'a', context_length: 200000 }), 200000);
+    assert.equal(contextWindowOf({ id: 'a', context_window: 128000 }), 128000);
+    assert.equal(contextWindowOf({ id: 'a', max_model_len: 32768 }), 32768);
+    assert.equal(contextWindowOf({ id: 'a', top_provider: { context_length: 64000 } }), 64000);
+    assert.equal(contextWindowOf({ id: 'a', context_length: '200000' }), 0, '글자는 안 읽음');
+    assert.equal(contextWindowOf({ id: 'a' }), 0);
+    assert.equal(contextWindowOf(undefined), 0);
+  });
+
+  it('세션 한도: 정책 > 로컬 설정 > 모델 크기. 정책·설정은 모델보다 작게만 잡을 수 있다', async () => {
+    models = { data: [{ id: 'm1', limit: { context: 111 } }, { id: 'm2', context_length: 1000 }] };
+    const base = { llmUrl: llm, model: 'm2' };
+    assert.deepEqual(await resolveContextWindow({ ...base, contextWindowTokens: 0 }, 'secret'), { size: 1000, source: 'model', modelSize: 1000 });
+    assert.deepEqual(hits.at(-1), { url: '/v1/models', auth: 'Bearer secret' });
+    assert.deepEqual(
+      await resolveContextWindow({ ...base, contextWindowTokens: 300, contextWindowFrom: 'remote' }, 't'),
+      { size: 300, source: 'policy', modelSize: 1000 },
+      '정책이 세션을 일부러 작게',
+    );
+    assert.deepEqual(await resolveContextWindow({ ...base, contextWindowTokens: 300, contextWindowFrom: 'local' }, 't'), { size: 300, source: 'setting', modelSize: 1000 });
+    assert.deepEqual(
+      await resolveContextWindow({ ...base, contextWindowTokens: 5000, contextWindowFrom: 'remote' }, 't'),
+      { size: 1000, source: 'model', modelSize: 1000 },
+      '모델보다 크게 잡으면 모델 크기',
+    );
+    assert.deepEqual(
+      await resolveContextWindow({ llmUrl: `${llm}/nothing`, model: 'm2', contextWindowTokens: 5000, contextWindowFrom: 'remote' }, 't'),
+      { size: 5000, source: 'policy', modelSize: 0 },
+      '모델 크기를 모르면 정한 값 그대로',
+    );
+    assert.deepEqual(await resolveContextWindow({ llmUrl: llm, model: 'none', contextWindowTokens: 0 }, 't'), { size: 0, source: 'none', modelSize: 0 });
+  });
+
+  it('세션 한도는 원격 설정(정책)이 로컬 설정보다 우선한다', async () => {
+    remote = { contextWindowTokens: 64000 };
+    const c = await resolveConfig({ llmUrl: llm, configUrl: `${llm}/config`, model: 'm', contextWindowTokens: 200000 }, 't');
+    assert.equal(c.contextWindowTokens, 64000);
+    assert.equal(c.contextWindowFrom, 'remote');
+    remote = {};
+    const local = await resolveConfig({ llmUrl: llm, configUrl: `${llm}/config`, model: 'm', contextWindowTokens: 200000 }, 't');
+    assert.deepEqual([local.contextWindowTokens, local.contextWindowFrom], [200000, 'local'], '정책이 주지 않으면 로컬 설정');
+    const none = await resolveConfig({ llmUrl: llm, model: 'm' }, 't');
+    assert.deepEqual([none.contextWindowTokens, none.contextWindowFrom], [0, undefined], '기본값은 0(모델 크기)');
+  });
+
+  it('작업 모드: 원격 설정의 maxEditMode는 상한, editMode는 고정. 잘못된 값은 무시한다', async () => {
+    const base = { llmUrl: llm, configUrl: `${llm}/config`, model: 'm', editMode: 'auto' };
+    remote = { maxEditMode: 'review' };
+    let c = await resolveConfig(base, 't');
+    assert.deepEqual([c.editMode, c.editPolicy], ['review', { max: 'review' }]);
+    remote = { editMode: 'suggest' };
+    c = await resolveConfig(base, 't');
+    assert.deepEqual([c.editMode, c.editPolicy], ['suggest', { forced: 'suggest' }]);
+    remote = { maxEditMode: 'all', editMode: 3 };
+    c = await resolveConfig(base, 't');
+    assert.deepEqual([c.editMode, c.editPolicy], ['auto', undefined], '잘못된 값이면 정책 없음');
+    remote = {};
+    c = await resolveConfig(base, 't');
+    assert.deepEqual([c.editMode, c.editPolicy], ['auto', undefined]);
+    const none = await resolveConfig({ llmUrl: llm, model: 'm' }, 't');
+    assert.equal(none.editMode, 'review', '기본값은 검토');
+  });
+
+  it('세션 한도에 닿았는지: 한도를 모르면(0) 막지 않는다', () => {
+    assert.equal(overContextLimit(299, 300), false);
+    assert.equal(overContextLimit(300, 300), true);
+    assert.equal(overContextLimit(10 ** 9, 0), false);
+    assert.match(new ContextLimitError(320, 300, 'policy').message, /정책이 정한 세션 한도\(300토큰\).*지금 320토큰.*새 대화/);
   });
 });

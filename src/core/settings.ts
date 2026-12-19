@@ -25,6 +25,8 @@ export interface Settings {
   agentName: string;
   /** 답변 머리의 그림(AGENT_AVATARS 중 하나) */
   agentAvatar: AgentAvatar;
+  /** 작업 모드(EDIT_MODES 중 하나). 정책(원격 설정)이 상한을 정하거나 고정할 수 있다 */
+  editMode: EditMode;
   blockedPaths: string[];
   /**
    * 모델에게 주지 않을 툴 이름(로컬·스킬·MCP 모두). 툴 목록에서 빠지고 그 툴의 안내도 프롬프트에 들어가지 않아
@@ -41,6 +43,11 @@ export interface Settings {
   newChatSuggestTokens: number;
   /** 보낸 대화가 이 토큰 수를 넘으면 다음 질문 전에 지난 턴의 툴 결과를 줄인다. 0이면 줄이지 않음 */
   contextTrimTokens: number;
+  /**
+   * 세션 한도(토큰). 대화가 이만큼 커지면 더 이어가지 않고 새 대화를 권한다. 패널의 "컨텍스트 N%" 기준.
+   * 모델의 실제 컨텍스트보다 작게 잡을 수 있다(크게 잡으면 모델 크기를 쓴다). 0이면 /v1/models의 모델 크기
+   */
+  contextWindowTokens: number;
   /** 대화 목록에 남길 대화 수. 0이면 저장하지 않음 */
   sessionKeepCount: number;
   /** 마지막으로 쓴 지 이 날짜가 지난 대화는 지움. 0이면 기간 제한 없음 */
@@ -62,6 +69,7 @@ export const SETTING_DEFAULTS: Readonly<Settings> = Object.freeze({
   sessionHeader: '',
   agentName: '',
   agentAvatar: 'robot',
+  editMode: 'review',
   blockedPaths: [
     '**/.git',
     '**/.git/**',
@@ -88,6 +96,7 @@ export const SETTING_DEFAULTS: Readonly<Settings> = Object.freeze({
   conversationCompression: false,
   newChatSuggestTokens: 60000,
   contextTrimTokens: 40000,
+  contextWindowTokens: 0,
   sessionKeepCount: DEFAULT_KEEP.maxCount,
   sessionKeepDays: DEFAULT_KEEP.maxDays,
 });
@@ -121,12 +130,36 @@ export const AGENT_NAME_MAX = 40;
 export const AGENT_AVATARS = ['robot', 'glasses'] as const;
 export type AgentAvatar = (typeof AGENT_AVATARS)[number];
 
+/**
+ * 작업 모드. 뒤로 갈수록 개발자 확인 없이 더 많이 한다.
+ * suggest: 파일을 건드리지 않고 고칠 내용을 모두 변경 세트에 제안으로 쌓는다
+ * review : 편집기에 반영하고 저장은 개발자가 한다(읽기 전용 파일은 체크아웃 카드의 버튼으로 이어 감)
+ * auto   : 편집기에 반영하고 바로 저장한다(읽기 전용 파일은 체크아웃된 것을 알아채면 바로 이어 감)
+ * 삭제·이름 바꾸기는 어느 모드에서나 제안으로만 쌓는다.
+ */
+export const EDIT_MODES = ['suggest', 'review', 'auto'] as const;
+export type EditMode = (typeof EDIT_MODES)[number];
+export const isEditMode = (v: unknown): v is EditMode => typeof v === 'string' && (EDIT_MODES as readonly string[]).includes(v);
+
+/** 정책(원격 설정)이 정한 작업 모드: forced면 그 모드로 고정, max면 그 모드까지만 */
+export interface EditPolicy {
+  forced?: EditMode;
+  max?: EditMode;
+}
+
+/** 개발자가 고른 모드에 정책을 씌운 실제 모드 */
+export function effectiveEditMode(chosen: EditMode, policy?: EditPolicy): EditMode {
+  if (policy?.forced) return policy.forced;
+  if (policy?.max && EDIT_MODES.indexOf(chosen) > EDIT_MODES.indexOf(policy.max)) return policy.max;
+  return chosen;
+}
+
 const isPositive = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length > 0;
 
 /** 같은 키라도 값의 뜻에 맞는 검사를 쓴다. 0을 허용하는 것(끔·저장 안 함)과 아닌 것을 나눈다. */
-const COUNT_KEYS = new Set<SettingKey>(['newChatSuggestTokens', 'contextTrimTokens', 'sessionKeepCount', 'sessionKeepDays']);
+const COUNT_KEYS = new Set<SettingKey>(['newChatSuggestTokens', 'contextTrimTokens', 'contextWindowTokens', 'sessionKeepCount', 'sessionKeepDays']);
 
 /** 값 하나를 검사한다. 맞지 않으면 undefined(→ 기본값 또는 로컬 값 유지). */
 function checkValue<K extends SettingKey>(key: K, v: unknown): Settings[K] | undefined {
@@ -135,6 +168,7 @@ function checkValue<K extends SettingKey>(key: K, v: unknown): Settings[K] | und
     // 주소는 끝의 /를 뗀다. 주소 형식 검사는 readEndpoints에서(잘못되면 알려야 하므로).
     if (typeof v !== 'string') return undefined;
     const t = v.trim();
+    if (key === 'editMode') return isEditMode(t) ? (t as Settings[K]) : undefined;
     if (key === 'agentAvatar') return (AGENT_AVATARS as readonly string[]).includes(t) ? (t as Settings[K]) : undefined;
     if (key === 'agentName') return Array.from(t.replace(/\s+/g, ' ')).slice(0, AGENT_NAME_MAX).join('') as Settings[K];
     return ((ENDPOINT_KEYS as readonly string[]).includes(key) ? t.replace(/\/+$/, '') : t) as Settings[K];
@@ -199,6 +233,14 @@ export interface AgentConfig extends Endpoints {
   newChatSuggestTokens: number;
   /** 긴 대화 자동 정리 기준(토큰). 0이면 줄이지 않음 */
   contextTrimTokens: number;
+  /** 세션 한도(토큰). 0이면 모델 크기(resolveContextWindow가 /v1/models에서 찾는다) */
+  contextWindowTokens: number;
+  /** 세션 한도를 어디서 정했는지. 원격 설정(정책)이 로컬 설정보다 우선한다. 값이 없으면 undefined */
+  contextWindowFrom?: 'remote' | 'local';
+  /** 작업 모드(정책을 씌운 결과). 대화 중에 로컬 설정이 바뀌면 호스트가 effectiveEditMode로 다시 정한다 */
+  editMode: EditMode;
+  /** 원격 설정이 정한 작업 모드 정책(없으면 undefined) */
+  editPolicy?: EditPolicy;
   /** 대화 목록 보관 기준(대화 수·날짜) */
   keep: KeepPolicy;
   sessionHeader: string;
@@ -255,6 +297,7 @@ const REMOTE_KEYS = [
   'checkoutTimeoutSec',
   'newChatSuggestTokens',
   'contextTrimTokens',
+  'contextWindowTokens',
   'sessionKeepCount',
   'sessionKeepDays',
 ] as const satisfies readonly SettingKey[];
@@ -279,6 +322,9 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
   let harness: string | undefined;
   let harnessVersion: string | undefined;
   let allowedTools: string[] | undefined;
+  // 세션 한도는 정책(원격 설정)이 먼저, 없으면 로컬 설정
+  let contextWindowFrom: AgentConfig['contextWindowFrom'] = local.contextWindowTokens > 0 ? 'local' : undefined;
+  let editPolicy: EditPolicy | undefined;
   const remote = endpoints.configUrl ? await fetchJson(endpoints.configUrl, authFor(endpoints.configUrl), opts) : undefined;
   const remoteOk = !!remote && typeof remote === 'object' && !Array.isArray(remote);
   if (endpoints.configUrl && !remoteOk) {
@@ -293,6 +339,11 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
       const v = checkValue(key, r[key]);
       // 빈 글(모델·헤더)은 "주지 않음"으로 본다.
       if (v !== undefined && v !== '') (merged as unknown as Record<string, unknown>)[key] = v;
+    }
+    if (positiveInt(r.contextWindowTokens)) contextWindowFrom = 'remote';
+    // 작업 모드: editMode는 고정, maxEditMode는 상한
+    if (isEditMode(r.editMode) || isEditMode(r.maxEditMode)) {
+      editPolicy = { ...(isEditMode(r.editMode) ? { forced: r.editMode } : {}), ...(isEditMode(r.maxEditMode) ? { max: r.maxEditMode } : {}) };
     }
     // 끌 툴은 덮어쓰지 않고 합친다. 원격 설정이 끈 툴을 로컬 설정이 다시 켤 수 없다.
     const off = checkValue('disabledTools', r.disabledTools);
@@ -328,6 +379,10 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
     compression: merged.conversationCompression,
     newChatSuggestTokens: merged.newChatSuggestTokens,
     contextTrimTokens: merged.contextTrimTokens,
+    contextWindowTokens: merged.contextWindowTokens,
+    ...(merged.contextWindowTokens > 0 && contextWindowFrom ? { contextWindowFrom } : {}),
+    editMode: effectiveEditMode(local.editMode, editPolicy),
+    ...(editPolicy ? { editPolicy } : {}),
     keep: { maxCount: merged.sessionKeepCount, maxDays: merged.sessionKeepDays },
     sessionHeader: merged.sessionHeader,
     ...(allowedTools ? { allowedTools } : {}),
@@ -335,4 +390,73 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
     ...(harnessVersion ? { harnessVersion } : {}),
     source,
   };
+}
+
+/** 양의 정수면 그 값, 아니면 0 */
+const positiveInt = (v: unknown): number => (typeof v === 'number' && Number.isInteger(v) && v > 0 ? v : 0);
+const field = (o: unknown, key: string): unknown => (o && typeof o === 'object' ? (o as Record<string, unknown>)[key] : undefined);
+
+/**
+ * /v1/models 항목 하나에서 모델의 컨텍스트 크기(토큰)를 읽는다. 모르면 0.
+ * 서버마다 이름이 달라 알려진 것을 차례로 본다: limit.context(OpenCode), context_length(OpenRouter),
+ * context_window, max_model_len(vLLM), max_context_length, top_provider.context_length.
+ */
+export function contextWindowOf(entry: unknown): number {
+  const candidates = [
+    field(field(entry, 'limit'), 'context'),
+    field(entry, 'context_length'),
+    field(entry, 'context_window'),
+    field(entry, 'max_model_len'),
+    field(entry, 'max_context_length'),
+    field(field(entry, 'top_provider'), 'context_length'),
+  ];
+  for (const v of candidates) {
+    const n = positiveInt(v);
+    if (n) return n;
+  }
+  return 0;
+}
+
+/** 세션 한도와 그 출처. policy: 원격 설정, setting: 로컬 설정, model: 모델 크기, none: 모름 */
+export interface ContextLimit {
+  size: number;
+  source: 'policy' | 'setting' | 'model' | 'none';
+  /** /v1/models가 알려 준 모델 크기(모르면 0) */
+  modelSize: number;
+}
+
+/**
+ * 세션 한도. 정책(원격 설정) > 로컬 설정 > 모델 크기 순으로 정한다. 정책과 설정은 모델보다 작게 잡을 수 있고
+ * (세션을 일부러 작게), 모델보다 크게 잡으면 모델 크기를 쓴다. 모델 크기는 /v1/models에서 이 모델의 항목을 찾아 읽는다.
+ * 토큰은 LLM API와 같은 출처에만 보낸다(모델 목록은 LLM API 아래이므로 늘 같은 출처).
+ */
+export async function resolveContextWindow(
+  config: Pick<AgentConfig, 'llmUrl' | 'model' | 'contextWindowTokens' | 'contextWindowFrom'>,
+  token: string | undefined,
+  opts: ResolveOptions = {},
+): Promise<ContextLimit> {
+  const url = v1Url(config.llmUrl, 'models');
+  const data = field(await fetchJson(url, tokenFor(config.llmUrl, token, url), opts), 'data');
+  const modelSize = Array.isArray(data) ? contextWindowOf(data.find((m) => field(m, 'id') === config.model)) : 0;
+  const set = positiveInt(config.contextWindowTokens);
+  if (set && (!modelSize || set <= modelSize)) {
+    return { size: set, source: config.contextWindowFrom === 'remote' ? 'policy' : 'setting', modelSize };
+  }
+  return modelSize ? { size: modelSize, source: 'model', modelSize } : { size: 0, source: 'none', modelSize: 0 };
+}
+
+/** 대화가 세션 한도에 닿았는지(한도를 모르면 false) */
+export const overContextLimit = (tokens: number, limit: number): boolean => limit > 0 && tokens >= limit;
+
+/** 세션 한도에 닿아 모델 요청을 하지 않을 때. 호스트는 새 대화를 권한다. */
+export class ContextLimitError extends Error {
+  constructor(
+    readonly tokens: number,
+    readonly limit: number,
+    readonly source: ContextLimit['source'],
+  ) {
+    super(
+      `이 대화가 ${source === 'policy' ? '정책이 정한 ' : ''}세션 한도(${limit.toLocaleString('en-US')}토큰)에 닿아 더 이어갈 수 없습니다(지금 ${tokens.toLocaleString('en-US')}토큰). 새 대화를 시작하세요.`,
+    );
+  }
 }

@@ -3,8 +3,8 @@ import * as vscode from 'vscode';
 import { TurnCheckpoints } from '../core/checkpoints';
 
 /**
- * applied  : 쓰기 가능한 파일이라 편집기에 바로 반영함(저장 전). 삭제·이름 바꾸기는 개발자가 적용해 끝난 것
- * pending  : 체크아웃 전이라 파일은 그대로 두고 수정 내용만 쌓아 둠. 삭제·이름 바꾸기는 늘 여기서 시작한다
+ * applied  : 편집기에 반영함(검토 모드면 저장 전, 자동 모드면 저장까지). 삭제·이름 바꾸기는 개발자가 적용해 끝난 것
+ * pending  : 파일은 그대로 두고 수정 내용만 쌓아 둠(체크아웃 전이거나 작업 모드가 '제안만'). 삭제·이름 바꾸기는 늘 여기서 시작한다
  * conflict : 적용하려 했지만 그사이 파일이 바뀌어 반영하지 않음
  */
 export type ChangeStatus = 'applied' | 'pending' | 'conflict';
@@ -29,6 +29,10 @@ export interface Change {
   toUri?: vscode.Uri;
   /** 삭제·이름 바꾸기 제안이 덮은 편집 기록. 제안을 버리면 되살린다. */
   prev?: Change;
+  /** 체크아웃 때문이 아니라 작업 모드('제안만') 때문에 쌓은 제안 */
+  suggested?: boolean;
+  /** 에이전트가 처음 고칠 때 개발자가 저장하지 않은 변경이 있었는지. 있었으면 자동 모드도 저장하지 않는다 */
+  dirtyAtStart?: boolean;
 }
 
 /** 턴 단위 되돌리기: 질문이 처음 손대기 전의 상태 */
@@ -59,6 +63,10 @@ export interface ChangeView {
   isNew: boolean;
   kind: ChangeKind;
   to?: string;
+  /** 작업 모드('제안만') 때문에 쌓은 제안 */
+  suggested?: true;
+  /** 편집기에 반영한 수정이 지금 저장된 상태인지 */
+  saved?: boolean;
 }
 
 const KIND_NAME: Record<Exclude<ChangeKind, 'edit'>, string> = { delete: '삭제', rename: '이름 바꾸기' };
@@ -111,22 +119,67 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
   private readonly updateEmitter = new vscode.EventEmitter<void>();
   readonly onDidChange = this.contentEmitter.event;
   readonly onDidUpdate = this.updateEmitter.event;
+  /** 반영한 수정마다 마지막으로 화면에 알린 저장 여부. 바뀔 때만 목록을 다시 보낸다 */
+  private readonly shownDirty = new Map<string, boolean>();
+  private readonly watchers: vscode.Disposable[] = [
+    vscode.workspace.onDidSaveTextDocument((d) => this.dirtyMaybeChanged(d)),
+    vscode.workspace.onDidChangeTextDocument((e) => this.dirtyMaybeChanged(e.document)),
+  ];
 
   get(rel: string): Change | undefined {
     return this.changes.get(rel);
   }
 
   list(): ChangeView[] {
-    return [...this.changes.values()].map((c) => ({
-      rel: c.rel,
-      status: c.status,
-      isNew: c.isNew,
-      kind: c.kind,
-      ...(c.to ? { to: c.to } : {}),
-    }));
+    return [...this.changes.values()].map((c) => {
+      const edited = c.kind === 'edit' && c.status === 'applied';
+      const dirty = edited ? (openDocument(c.uri)?.isDirty ?? false) : false;
+      if (edited) this.shownDirty.set(c.rel, dirty);
+      return {
+        rel: c.rel,
+        status: c.status,
+        isNew: c.isNew,
+        kind: c.kind,
+        ...(c.to ? { to: c.to } : {}),
+        ...(c.suggested && c.status !== 'applied' ? { suggested: true as const } : {}),
+        ...(edited ? { saved: !dirty } : {}),
+      };
+    });
   }
 
-  /** 체크아웃 대기 중인 수정 제안 내용. read_file·grep이 이 내용을 돌려줘서 편집이 꼬이지 않게 한다. */
+  /** 반영한 파일의 저장 여부가 바뀌었으면(개발자가 저장했거나 다시 고침) 목록을 다시 보낸다. */
+  private dirtyMaybeChanged(doc: vscode.TextDocument): void {
+    if (doc.uri.scheme !== 'file') return;
+    for (const c of this.changes.values()) {
+      if (c.uri.fsPath !== doc.uri.fsPath || c.kind !== 'edit' || c.status !== 'applied') continue;
+      if (this.shownDirty.get(c.rel) !== doc.isDirty) this.updateEmitter.fire();
+      return;
+    }
+  }
+
+  /**
+   * 자동 모드에서 이 파일을 저장해도 되는지(고치기 전에 본다). 저장하지 않은 내용이 없거나,
+   * 있어도 에이전트가 써 둔 그대로(개발자가 고치지 않은 파일을 에이전트가 고침)면 된다.
+   * 개발자의 저장하지 않은 변경까지 저장하게 되는 경우는 저장하지 않는다.
+   */
+  mayAutoSave(rel: string, doc: vscode.TextDocument): boolean {
+    if (!doc.isDirty) return true;
+    const c = this.changes.get(rel);
+    return !!c && c.kind === 'edit' && c.status === 'applied' && !c.dirtyAtStart && this.agentText.get(rel) === doc.getText();
+  }
+
+  /**
+   * 편집기의 문서를 저장한다. 저장할 때 포맷 같은 것이 내용을 바꿀 수 있어서, 저장한 내용을 에이전트가 쓴 내용으로 다시 기억한다
+   * (그래야 되돌리기가 "에이전트가 고친 뒤 바뀐 파일"로 잘못 보지 않는다). 저장하지 못하면 false.
+   */
+  async save(rel: string, doc: vscode.TextDocument): Promise<boolean> {
+    const ok = await doc.save();
+    if (ok && this.changes.has(rel)) this.agentText.set(rel, doc.getText());
+    this.updateEmitter.fire();
+    return ok;
+  }
+
+  /** 적용하지 않은 수정 제안 내용(체크아웃 대기·'제안만' 모드). read_file·grep이 이 내용을 돌려줘서 편집이 꼬이지 않게 한다. */
   pendingContent(rel: string): string | undefined {
     const c = this.changes.get(rel);
     return c && c.kind === 'edit' && c.status !== 'applied' ? c.proposed : undefined;
@@ -171,7 +224,7 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
    * 그 대화의 turn번 질문 전으로 되돌린다: 그 뒤 질문들이 바로 고친 파일은 내용을, 쌓은 제안은 목록을 되돌린다.
    * 에이전트가 고친 뒤 사람이 또 고친 파일, 개발자가 이미 적용한 제안은 건드리지 않고 skipped로 알린다.
    */
-  async rewind(scope: string, turn: number): Promise<RewindResult> {
+  async rewind(scope: string, turn: number, opts: { save?: boolean } = {}): Promise<RewindResult> {
     const out: RewindResult = { reverted: [], skipped: [] };
     for (const [rel, list] of this.checkpoints.takeSince(scope, turn)) {
       const first = list[0].state;
@@ -186,7 +239,7 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
         continue;
       }
       if (textSnap) {
-        const why = await this.restoreText(rel, textSnap);
+        const why = await this.restoreText(rel, textSnap, opts.save === true);
         if (why) {
           out.skipped.push(`${rel}: ${why}`);
           continue;
@@ -204,8 +257,11 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
     return out;
   }
 
-  /** 편집기 내용을 손대기 전으로. 못 하면 이유를 돌려준다. */
-  private async restoreText(rel: string, snap: Snapshot): Promise<string | undefined> {
+  /**
+   * 편집기 내용을 손대기 전으로. 못 하면 이유를 돌려준다.
+   * save(자동 모드)면, 되돌리기 전에 저장된 상태였던 파일은 되돌린 뒤 저장까지 해서 디스크도 원래대로 만든다.
+   */
+  private async restoreText(rel: string, snap: Snapshot, save: boolean): Promise<string | undefined> {
     const expected = this.agentText.get(rel);
     let doc = openDocument(snap.uri);
     if (!doc) {
@@ -221,25 +277,38 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
       edit.deleteFile(snap.uri, { ignoreIfNotExists: true });
       return (await vscode.workspace.applyEdit(edit)) ? undefined : '편집기가 새 파일 지우기를 거부했습니다.';
     }
+    const wasSaved = !doc.isDirty;
     edit.replace(snap.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), snap.text ?? '');
-    return (await vscode.workspace.applyEdit(edit)) ? undefined : '편집기가 되돌리기를 거부했습니다.';
+    if (!(await vscode.workspace.applyEdit(edit))) return '편집기가 되돌리기를 거부했습니다.';
+    // 저장할 때 포맷이 바뀔 수 있지만, 되돌린 뒤라 에이전트 내용으로 기억할 필요는 없다.
+    if (save && wasSaved && !(await doc.save())) return '편집기에서는 되돌렸지만 저장하지 못했습니다(직접 저장하세요).';
+    return undefined;
   }
 
-  recordApplied(rel: string, uri: vscode.Uri, before: string, isNew = false): void {
+  /** dirtyBefore: 고치기 전에 개발자가 저장하지 않은 변경이 있었는지(처음 고칠 때만 남긴다) */
+  recordApplied(rel: string, uri: vscode.Uri, before: string, isNew = false, dirtyBefore = false): void {
     this.snapshot(rel, uri, before, !isNew);
     this.agentText.set(rel, openDocument(uri)?.getText() ?? '');
     const c = this.changes.get(rel);
-    if (c?.status === 'applied' && c.kind === 'edit') return; // 처음 손대기 전 내용을 유지한다.
-    this.changes.set(rel, { rel, uri, kind: 'edit', original: before, proposed: '', status: 'applied', isNew });
+    if (c?.status === 'applied' && c.kind === 'edit') {
+      this.fire(rel); // 처음 손대기 전 내용을 유지한다(저장 여부는 바뀌었을 수 있다).
+      return;
+    }
+    this.changes.set(rel, { rel, uri, kind: 'edit', original: before, proposed: '', status: 'applied', isNew, dirtyAtStart: dirtyBefore });
     this.fire(rel);
   }
 
-  recordPending(rel: string, uri: vscode.Uri, original: string, proposed: string): void {
+  /**
+   * 수정 제안. suggested: 작업 모드('제안만') 때문에 쌓는 제안. isNew: 아직 없는 파일을 만들자는 제안
+   * (적용하면 그때 만든다).
+   */
+  recordPending(rel: string, uri: vscode.Uri, original: string, proposed: string, opts: { suggested?: boolean; isNew?: boolean } = {}): void {
     this.snapshot(rel, uri);
     const c = this.changes.get(rel);
     if (c && c.kind === 'edit' && c.status !== 'applied') {
       c.proposed = proposed;
       c.status = 'pending';
+      if (opts.suggested) c.suggested = true;
     } else {
       this.changes.set(rel, {
         rel,
@@ -248,8 +317,9 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
         original,
         proposed,
         status: 'pending',
-        isNew: false,
+        isNew: opts.isNew === true,
         diskSnapshot: readBytes(uri.fsPath),
+        ...(opts.suggested ? { suggested: true } : {}),
       });
     }
     this.fire(rel);
@@ -276,7 +346,7 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
     this.fire(c.rel);
   }
 
-  /** 체크아웃 대기 중인 수정 제안(삭제·이름 바꾸기는 하나씩 확인하고 적용하도록 뺀다) */
+  /** 적용하지 않은 수정 제안(삭제·이름 바꾸기는 하나씩 확인하고 적용하도록 뺀다) */
   pendingEdits(): ChangeView[] {
     return this.list().filter((c) => c.status === 'pending' && c.kind === 'edit');
   }
@@ -287,18 +357,25 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
     if (!c) return undefined;
     if (c.status === 'applied' && c.kind === 'delete') return this.virtualUri(rel, 'original');
     if (c.status === 'applied' && c.kind === 'rename' && c.toUri) return c.toUri;
+    // 아직 만들지 않은 새 파일 제안은 제안 내용을 연다.
+    if (c.isNew && c.status !== 'applied') return this.virtualUri(rel, 'proposed');
     return c.uri;
   }
 
-  /** 개발자가 체크아웃한 뒤 "적용"을 누르면: 쓰기 권한과 충돌을 다시 확인하고 저장 전 상태로 반영한다. */
-  async apply(rel: string): Promise<string> {
+  /**
+   * 개발자가 "적용"을 누르면: 쓰기 권한과 충돌을 다시 확인하고 편집기에 반영한다.
+   * save(자동 모드)면 저장까지 한다. 개발자가 저장하지 않은 변경이 있던 파일은 저장하지 않는다.
+   */
+  async apply(rel: string, opts: { save?: boolean } = {}): Promise<string> {
     const c = this.changes.get(rel);
     if (!c || c.status === 'applied') return `${rel}: 적용할 제안이 없습니다.`;
     if (c.kind === 'delete') return this.applyDelete(c);
     if (c.kind === 'rename') return this.applyRename(c);
+    if (c.isNew) return this.applyCreate(c, opts.save === true);
     if (!isWritable(c.uri.fsPath)) return `${rel}: 아직 읽기 전용입니다. 체크아웃한 뒤 다시 적용하세요.`;
 
     const doc = await vscode.workspace.openTextDocument(c.uri);
+    const dirtyBefore = doc.isDirty;
     const disk = readBytes(c.uri.fsPath);
     const diskChanged = c.diskSnapshot !== undefined && (disk === undefined || !disk.equals(c.diskSnapshot));
     if (doc.getText() !== c.original || diskChanged) {
@@ -313,8 +390,39 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
     }
     c.status = 'applied';
     c.proposed = '';
+    c.dirtyAtStart = dirtyBefore;
+    this.agentText.set(rel, doc.getText());
     this.fire(rel);
-    return `${rel}: 적용했습니다(저장 전 상태).`;
+    return this.afterApply(rel, doc, opts.save === true, dirtyBefore);
+  }
+
+  private async afterApply(rel: string, doc: vscode.TextDocument, save: boolean, dirtyBefore: boolean): Promise<string> {
+    if (!save) return `${rel}: 적용했습니다(저장 전 상태).`;
+    if (dirtyBefore) return `${rel}: 적용했습니다. 저장하지 않은 변경이 있던 파일이라 저장하지 않았습니다.`;
+    return (await this.save(rel, doc)) ? `${rel}: 적용하고 저장했습니다.` : `${rel}: 적용했지만 저장하지 못했습니다(저장 전 상태).`;
+  }
+
+  /** 새 파일 제안 적용: 그 경로에 아직 파일이 없어야 한다. */
+  private async applyCreate(c: Change, save: boolean): Promise<string> {
+    const { rel } = c;
+    if (exists(c.uri.fsPath)) {
+      c.status = 'conflict';
+      this.fire(rel);
+      return `${rel}: 새 파일을 제안한 뒤 그 경로에 파일이 생겨 만들지 않았습니다(충돌). 비교 화면을 보고 버리거나 다시 요청하세요.`;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    edit.createFile(c.uri, { ignoreIfExists: false, overwrite: false });
+    if (c.proposed) edit.insert(c.uri, new vscode.Position(0, 0), c.proposed);
+    if (!(await vscode.workspace.applyEdit(edit))) return `${rel}: 파일을 만들지 못했습니다.`;
+    const doc = await vscode.workspace.openTextDocument(c.uri);
+    c.status = 'applied';
+    c.proposed = '';
+    c.diskSnapshot = undefined;
+    c.dirtyAtStart = false;
+    this.agentText.set(rel, doc.getText());
+    this.fire(rel);
+    if (!save) return `${rel}: 새 파일을 만들었습니다(내용은 저장 전 상태).`;
+    return (await this.save(rel, doc)) ? `${rel}: 새 파일을 만들고 저장했습니다.` : `${rel}: 새 파일을 만들었지만 저장하지 못했습니다.`;
   }
 
   /**
@@ -413,9 +521,12 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
       return true;
     }
     if (c.status === 'applied') {
-      await vscode.commands.executeCommand('vscode.diff', this.virtualUri(rel, 'original'), c.uri, `${rel}: 원본 ↔ 수정(저장 전)`);
+      await vscode.commands.executeCommand('vscode.diff', this.virtualUri(rel, 'original'), c.uri, `${rel}: 원본 ↔ 수정`);
+    } else if (c.isNew) {
+      await vscode.commands.executeCommand('vscode.diff', this.virtualUri(rel, 'original'), this.virtualUri(rel, 'proposed'), `${rel}: 새 파일 제안`);
     } else {
-      await vscode.commands.executeCommand('vscode.diff', c.uri, this.virtualUri(rel, 'proposed'), `${rel}: 현재 ↔ 제안(체크아웃 대기)`);
+      const what = c.suggested ? '제안' : '제안(체크아웃 대기)';
+      await vscode.commands.executeCommand('vscode.diff', c.uri, this.virtualUri(rel, 'proposed'), `${rel}: 현재 ↔ ${what}`);
     }
     return true;
   }
@@ -433,10 +544,12 @@ export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Dis
   clear(): void {
     this.changes.clear();
     this.agentText.clear();
+    this.shownDirty.clear();
     this.updateEmitter.fire();
   }
 
   dispose(): void {
+    for (const w of this.watchers) w.dispose();
     this.contentEmitter.dispose();
     this.updateEmitter.dispose();
   }

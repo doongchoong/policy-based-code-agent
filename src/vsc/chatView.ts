@@ -16,6 +16,16 @@ import { rebuildRequest, RunLog, toListEvent, type RunEvent } from '../core/runl
 import { fetchSkillBody, fetchSkillIndex, loadSkillTool, type SkillIndex } from '../core/skills';
 import { PathError, PathGuard } from '../core/pathGuard';
 import { isSessionId, SessionStore, titleFrom, Transcript, type KeepPolicy } from '../core/sessions';
+import {
+  ContextLimitError,
+  effectiveEditMode,
+  isEditMode,
+  overContextLimit,
+  resolveContextWindow,
+  type ContextLimit,
+  type EditMode,
+  type EditPolicy,
+} from '../core/settings';
 import type { ChatMessage, ToolCall } from '../core/types';
 import { ChangeSet } from './changeSet';
 import { CheckoutPrompter, type CheckoutAnswer } from './checkout';
@@ -29,6 +39,9 @@ import { createLocalTools, readTextForModel } from './tools';
 import { todoTool } from '../core/todos';
 import { abortError, isAbortError } from '../core/types';
 import type { HostTokenSource } from './auth';
+
+/** 작업 모드의 화면 이름(패널 media/chat.js의 이름과 같게) */
+const EDIT_MODE_NAME: Record<EditMode, string> = { suggest: '제안만', review: '검토', auto: '자동' };
 
 const AGENTS_MD_MAX = 20000;
 /** 화면에서 복사할 수 있는 글의 최대 길이 */
@@ -72,6 +85,10 @@ interface Session {
   toolLabels: Record<string, string>;
   /** 마지막 모델 요청에 실린 입력 토큰 수(서버가 알려 준 값) */
   lastPromptTokens: number;
+  /** 세션 한도(토큰)와 출처(정책 > 로컬 설정 > 모델 크기). 크기 0이면 모름(대화를 시작한 뒤 찾아 채운다) */
+  contextLimit: ContextLimit;
+  /** 지금 대화의 크기(마지막 모델 요청의 입력 + 출력 토큰). 패널의 "컨텍스트 N%" */
+  contextTokens: number;
   /** 새 대화를 이미 권했는지(대화마다 한 번) */
   suggestedNewChat: boolean;
   /** 하위 에이전트가 질문마다 이어 쓰는 것(모델 요청 함수, 진행 표시·실행 기록) */
@@ -93,6 +110,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
   private view?: vscode.WebviewView;
   private session?: Session;
+  /** 마지막으로 받은 원격 설정의 작업 모드 정책. 대화를 시작하기 전에는 모른다 */
+  private editPolicy?: EditPolicy;
   private convo: Conversation = newConversation();
   private abort?: AbortController;
   private busy = false;
@@ -125,8 +144,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   ) {
     this.checkout = new CheckoutPrompter(
       {
-        show: (id, paths, retry) => {
-          this.post({ type: 'checkout', id, paths, retry });
+        show: (id, paths, retry, watching) => {
+          this.post({ type: 'checkout', id, paths, retry, watching });
           this.checkoutEmitter.fire({ id, paths });
         },
         resolved: (id, answer: CheckoutAnswer) => this.post({ type: 'checkoutResolved', id, answer }),
@@ -144,6 +163,20 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('codeAgent.blockedPaths')) refreshContext();
         if (e.affectsConfiguration('codeAgent.agentName') || e.affectsConfiguration('codeAgent.agentAvatar')) this.postAgent();
+        if (e.affectsConfiguration('codeAgent.editMode')) {
+          this.postEditMode();
+          if (this.session) {
+            const mode = this.editMode();
+            const chosen = localSettings().editMode;
+            this.post({
+              type: 'notice',
+              text:
+                mode === chosen
+                  ? `작업 모드를 '${EDIT_MODE_NAME[mode]}'(으)로 바꿨습니다. 다음 편집부터 적용됩니다.`
+                  : `작업 모드로 '${EDIT_MODE_NAME[chosen]}'을(를) 골랐지만 정책에 따라 '${EDIT_MODE_NAME[mode]}'(으)로 동작합니다.`,
+            });
+          }
+        }
         if (e.affectsConfiguration('codeAgent.conversationCompression')) {
           const on = compressionSetting();
           this.post({ type: 'compression', on });
@@ -172,10 +205,41 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     });
   }
 
+  /** 입력창 아래 "컨텍스트 N%" */
+  private postContextUsage(session: Session): void {
+    const { size, source } = session.contextLimit;
+    this.post({ type: 'contextUsage', tokens: session.contextTokens, window: size, source });
+  }
+
   /** 답변 머리의 이름·그림(설정 agentName, agentAvatar) */
   private postAgent(): void {
     const { agentName, agentAvatar } = localSettings();
     this.post({ type: 'agent', name: agentName, avatar: agentAvatar });
+  }
+
+  /** 지금 작업 모드(개발자가 고른 모드에 마지막으로 받은 정책을 씌운 값) */
+  private editMode(): EditMode {
+    return effectiveEditMode(localSettings().editMode, this.editPolicy);
+  }
+
+  /** 패널의 작업 모드 표시. forced·max가 있으면 정책이 정한 것이라 그 밖의 모드는 고를 수 없게 보여 준다. */
+  private postEditMode(): void {
+    const p = this.editPolicy;
+    this.post({
+      type: 'editMode',
+      mode: this.editMode(),
+      chosen: localSettings().editMode,
+      ...(p?.forced ? { forced: p.forced } : {}),
+      ...(p?.max ? { max: p.max } : {}),
+    });
+  }
+
+  /** 패널에서 작업 모드를 고르면: 설정이 워크스페이스에 들어 있으면 거기를, 아니면 사용자 설정을 바꾼다. */
+  private async setEditMode(mode: EditMode): Promise<void> {
+    const s = vscode.workspace.getConfiguration('codeAgent');
+    const target =
+      s.inspect<string>('editMode')?.workspaceValue !== undefined ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    await s.update('editMode', mode, target);
   }
 
   answerCheckout(id: string, answer: 'continue' | 'suggest'): void {
@@ -224,8 +288,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.post({ type: 'notice', text: '그 질문을 찾지 못해 되돌리지 않았습니다.' });
       return;
     }
-    const files = await this.changes.rewind(convo.id, turn);
-    if (this.session) this.session.agent.rewindTo(turn);
+    const files = await this.changes.rewind(convo.id, turn, { save: this.editMode() === 'auto' });
+    if (this.session) {
+      this.session.agent.rewindTo(turn);
+      // 줄어든 크기는 다음 요청에서 서버가 알려 준다. 그때까지 패널에는 보이지 않는다.
+      this.session.contextTokens = 0;
+    }
     else if (convo.restored) convo.restored = { ...convo.restored, history: cutAtTurn(convo.restored.history, turn) };
     const asked = convo.transcript.cutAtTurn(turn);
     const question = typeof asked?.text === 'string' ? asked.text : '';
@@ -425,6 +493,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       }
     }
 
+    // 세션 한도에 닿은 대화는 더 보내지 않는다(질문은 입력창에 그대로 두고 새 대화를 권한다).
+    const full = this.session;
+    if (full && overContextLimit(full.contextTokens, full.contextLimit.size)) {
+      const e = new ContextLimitError(full.contextTokens, full.contextLimit.size, full.contextLimit.source);
+      this.log.info(`세션 한도라 보내지 않음: ${full.contextTokens} ≥ ${full.contextLimit.size}`);
+      this.post({ type: 'error', text: e.message, action: 'newChat' });
+      this.postRaw({ type: 'restoreInput', text });
+      return;
+    }
+
     this.busy = true;
     let release!: () => void;
     this.running = new Promise<void>((r) => (release = r));
@@ -513,6 +591,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
 
       // 모델 요청 하나. 하위 에이전트도 같은 함수를 써서 로그·실행 기록에 같이 남는다.
       const chat: ChatFn = async (messages, tools, cb, signal) => {
+      // 질문 도중에 세션 한도에 닿으면 다음 요청(하위 에이전트 포함)을 하지 않고 멈춘다.
+      if (overContextLimit(session.contextTokens, session.contextLimit.size)) {
+        throw new ContextLimitError(session.contextTokens, session.contextLimit.size, session.contextLimit.source);
+      }
       const n = ++calls;
       const t = Date.now();
       const rn = runLog.request(messages, tools);
@@ -584,6 +666,12 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
           onTurnEnd: (_content, usage) => {
             const prompt = usage?.prompt_tokens ?? usage?.total_tokens;
             if (prompt) session.lastPromptTokens = prompt;
+            // 다음 요청에는 이번 입력과 출력이 모두 실리므로 둘을 더한 것이 지금 대화의 크기다.
+            const used = (usage?.prompt_tokens ?? 0) + (usage?.completion_tokens ?? 0) || (usage?.total_tokens ?? 0);
+            if (used) {
+              session.contextTokens = used;
+              this.postContextUsage(session);
+            }
             this.post({ type: 'assistantEnd', usage });
           },
           onSummary: (s) => {
@@ -620,6 +708,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       } else {
         this.log.error(`실패 (${elapsed()}): ${errorText(e)}`);
         // 서버(프록시)가 권한 밖 요청이라고 막은 것. 대화 중에 권한이 바뀌었을 수 있으니 새 대화를 권한다.
+        const limited = e instanceof ContextLimitError;
         const blocked = e instanceof LlmError && e.status === 403 && e.type === 'policy';
         const authFailed = !blocked && e instanceof LlmError && (e.status === 401 || e.status === 403);
         this.post({
@@ -631,7 +720,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
               : errorText(e),
           ...(e instanceof SettingsError
             ? { action: 'openSettings', ...(e.key ? { query: settingId(e.key) } : {}) }
-            : blocked
+            : blocked || limited
               ? { action: 'newChat' }
               : authFailed
                 ? { action: 'setToken', label: this.tokens.signInLabel }
@@ -691,6 +780,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     // 할 수 있는 일: 원격 설정이 목록을 주면 그것만, 없으면 전부(끈 툴은 빼고).
     const policy: ToolPolicy = { allowed: config.allowedTools, disabled: config.disabledTools };
     const has = (name: string) => toolAllowed(name, policy);
+    // 작업 모드: 이 대화의 정책을 씌워, 고칠 때마다 지금 로컬 설정을 읽는다(대화 중에 바꾸면 다음 편집부터).
+    this.editPolicy = config.editPolicy;
+    this.postEditMode();
     const local = createLocalTools({
       guard,
       root: folder.uri,
@@ -698,6 +790,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       checkout: this.checkout,
       suggestOnly: this.suggestOnly,
       has,
+      mode: () => effectiveEditMode(localSettings().editMode, config.editPolicy),
     });
     local.push(
       createProblemsTool(guard),
@@ -758,10 +851,23 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       skillsVersion: ext.skills?.version,
       toolLabels: ext.labels,
       lastPromptTokens: 0,
+      contextLimit: { size: 0, source: 'none', modelSize: 0 },
+      contextTokens: 0,
       suggestedNewChat: false,
       hooks,
     };
     this.postStatus(session);
+    // 컨텍스트 크기는 기다리지 않고 찾는다(못 찾으면 패널은 토큰 수만 보여 줌).
+    void resolveContextWindow(config, token, { log: (line) => this.log.info(line) })
+      .then((limit) => {
+        session.contextLimit = limit;
+        this.log.info(
+          `세션 한도: ${limit.size ? `${limit.size}토큰(${{ policy: '정책', setting: '로컬 설정', model: '모델 크기', none: '' }[limit.source]})` : '모름'}` +
+            (limit.modelSize ? `, 모델 크기 ${limit.modelSize}토큰` : ''),
+        );
+        if (this.session === session && session.contextTokens) this.postContextUsage(session);
+      })
+      .catch(() => undefined);
     return session;
   }
 
@@ -869,6 +975,8 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this.post({ type: 'busy', busy: this.busy });
         this.post({ type: 'compression', on: compressionSetting() });
         this.postAgent();
+        this.postEditMode();
+        if (this.session?.contextTokens) this.postContextUsage(this.session);
         this.postContext(true);
         break;
       case 'setCompression':
@@ -900,13 +1008,18 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         break;
       }
       case 'apply':
-        this.post({ type: 'notice', text: await this.changes.apply(rel) });
+        this.post({ type: 'notice', text: await this.changes.apply(rel, { save: this.editMode() === 'auto' }) });
         break;
-      case 'applyAll':
+      case 'applyAll': {
         // 삭제·이름 바꾸기 제안은 하나씩 확인하고 적용하도록 모두 적용에서 뺀다.
+        const save = this.editMode() === 'auto';
         for (const c of this.changes.pendingEdits()) {
-          this.post({ type: 'notice', text: await this.changes.apply(c.rel) });
+          this.post({ type: 'notice', text: await this.changes.apply(c.rel, { save }) });
         }
+        break;
+      }
+      case 'setEditMode':
+        if (isEditMode(m.mode)) await this.setEditMode(m.mode);
         break;
       case 'discard':
         this.changes.discard(rel);

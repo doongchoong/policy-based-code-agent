@@ -40,8 +40,10 @@ export interface FileDiff extends LineDiff {
   /** 워크스페이스 기준 상대 경로 */
   path: string;
   isNew?: boolean;
-  /** 체크아웃 전이라 파일에는 반영하지 않고 제안으로 쌓았는지 */
+  /** 파일에는 반영하지 않고 제안으로 쌓았는지(체크아웃 전이거나 작업 모드가 '제안만') */
   pending?: boolean;
+  /** 반영하고 저장까지 했는지(자동 모드) */
+  saved?: boolean;
   /** 삭제 제안(줄은 지워질 내용) */
   deleted?: boolean;
 }

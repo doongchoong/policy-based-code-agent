@@ -1945,6 +1945,154 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   text-overflow: ellipsis;
 }
 
+/* 작업 모드 칩(입력창 아래)과 고르는 목록 */
+.ca-mode {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px 2px 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--ca-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ca-mode:hover,
+.ca-mode[aria-expanded='true'] {
+  background: var(--ca-hover);
+  color: var(--ca-fg);
+}
+
+.ca-mode:focus-visible {
+  outline: 1px solid var(--ca-focus);
+}
+
+.ca-mode .ca-icon {
+  width: 13px;
+  height: 13px;
+}
+
+/* 자동 모드는 확인 없이 저장하니 눈에 띄게 */
+.ca-mode.ca-mode-auto {
+  color: var(--ca-warn);
+}
+
+.ca-mode-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 4px);
+  z-index: 20;
+  width: min(300px, 100%);
+  padding: 3px;
+  border: 1px solid var(--ca-border);
+  border-radius: var(--ca-radius);
+  background: var(--ca-surface);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+}
+
+.ca-mode-menu-head {
+  padding: 4px 8px 3px;
+  font-size: 11px;
+  color: var(--ca-muted);
+}
+
+.ca-mode-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ca-fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ca-mode-item:hover:not(:disabled),
+.ca-mode-item:focus-visible {
+  background: var(--ca-hover);
+  outline: none;
+}
+
+.ca-mode-item:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ca-mode-item > .ca-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+}
+
+.ca-mode-item-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.ca-mode-item-name {
+  font-size: 12px;
+}
+
+.ca-mode-item-desc {
+  font-size: 11px;
+  color: var(--ca-muted);
+  line-height: 1.35;
+}
+
+.ca-mode-item-pad {
+  flex: none;
+  width: 14px;
+}
+
+.ca-ctx-usage {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  font-size: 11px;
+  color: var(--ca-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  cursor: default;
+}
+
+.ca-ctx-ring {
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+}
+
+.ca-ctx-ring circle {
+  fill: none;
+  stroke-width: 2.2;
+}
+
+.ca-ctx-track {
+  stroke: var(--ca-border);
+}
+
+.ca-ctx-fill {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+
+.ca-ctx-usage.ca-ctx-high {
+  color: var(--ca-warn);
+}
+
 .ca-send {
   display: inline-flex;
   align-items: center;
@@ -2763,4 +2911,10 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
 
 .ca-todo-done > .ca-icon {
   color: var(--ca-ok);
+}
+
+/* 저장까지 끝난 수정(자동 모드나 개발자가 저장함) */
+.ca-badge-ok {
+  color: var(--ca-ok);
+  border-color: color-mix(in srgb, var(--ca-ok) 50%, transparent);
 }
