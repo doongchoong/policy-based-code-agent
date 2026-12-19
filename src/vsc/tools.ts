@@ -224,7 +224,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       const { rel, text, pending } = await readTextForModel(ctx.guard, ctx.changes, reqString(args, 'path'));
       const body = numberLines(text, optInt(args, 'offset', 1), optInt(args, 'limit', 2000));
       if (!pending) return body;
-      const what = ctx.changes.get(rel)?.suggested ? '적용하지 않은 제안' : '체크아웃 대기 중인 제안';
+      const what = ctx.changes.isModeSuggestion(rel) ? '적용하지 않은 제안' : '체크아웃 대기 중인 제안';
       return `(${what} 내용입니다)\n${body}`;
     },
   };
@@ -415,7 +415,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
         const next = applyReplacement(pending, planReplace(pending, oldStr, newStr));
         const c = ctx.changes.get(r.rel)!;
         ctx.changes.recordPending(r.rel, uri, c.original, next, { suggested: mode === 'suggest' });
-        const text = stacksAsSuggestion(c.suggested, mode) ? suggestedResult(r.rel, c.isNew) : pendingResult(r.rel);
+        const text = stacksAsSuggestion(ctx.changes.isModeSuggestion(r.rel), mode) ? suggestedResult(r.rel, c.isNew) : pendingResult(r.rel);
         return withDiff(text, r.rel, pending, next, { pending: true, ...(c.isNew ? { isNew: true } : {}) });
       }
 

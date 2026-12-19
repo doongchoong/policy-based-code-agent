@@ -179,3 +179,76 @@ test('작업 모드 결정 표: 체크아웃 기다리기', () => {
   assert.equal(checkoutOutcome('suggest', 'suggest'), 'stop', "'제안만'으로 바꿔서 끝나면 제안으로만 받기로 남기지 않음");
   assert.equal(checkoutOutcome('continue', 'suggest'), 'stop');
 });
+
+import * as CM from '../src/core/policy/changeMachine';
+
+test('변경 항목 상태 기계: 에이전트의 반영·제안·이어 쌓기', () => {
+  const disk = () => Buffer.from('disk');
+  const a = CM.agentApplied<string>(undefined, { rel: 'a', uri: 'u', before: 'one', isNew: false, dirtyBefore: true });
+  assert.deepEqual([a.status, a.original, a.dirtyAtStart, a.savedSinceEdit], ['applied', 'one', true, false]);
+  const saved = CM.savedEdit(a);
+  assert.equal(saved.savedSinceEdit, true);
+  assert.equal(CM.savedEdit(saved), saved, '이미 저장했으면 같은 값');
+  const again = CM.agentApplied(saved, { rel: 'a', uri: 'u', before: 'two', isNew: false, dirtyBefore: false });
+  assert.deepEqual([again.original, again.dirtyAtStart, again.savedSinceEdit], ['one', true, false], '다시 고치면 처음 원본·처음 상태 유지, 저장 전으로');
+  assert.notEqual(again, saved, '항목은 바꾸지 않고 새 값');
+  assert.equal(saved.savedSinceEdit, true);
+
+  // 반영한 수정 위에 '제안만' 제안 → prev로 남김, 이어 쌓으면 원본·디스크 기준 유지, '제안만' 표시는 남는다
+  const p1 = CM.agentProposed(again, { rel: 'a', uri: 'u', original: 'ONE', proposed: 'ONE!', isNew: false, suggested: true, disk });
+  assert.deepEqual([p1.status, p1.reason, p1.prev, p1.diskSnapshot?.toString()], ['pending', 'mode', again, 'disk']);
+  const p2 = CM.agentProposed(p1, { rel: 'a', uri: 'u', original: 'x', proposed: 'ONE!!', isNew: false, suggested: false, disk: () => assert.fail() });
+  assert.deepEqual([p2.original, p2.proposed, p2.reason, p2.prev], ['ONE', 'ONE!!', 'mode', again]);
+  assert.equal(CM.isModeSuggestion(p2), true);
+  // 체크아웃 대기 제안에 '제안만'으로 이어 쌓으면 '제안만'이 된다
+  const c1 = CM.agentProposed<string>(undefined, { rel: 'b', uri: 'u', original: 'o', proposed: 'p', isNew: false, suggested: false, disk });
+  assert.equal(c1.reason, 'checkout');
+  assert.equal(CM.agentProposed(c1, { rel: 'b', uri: 'u', original: 'o', proposed: 'q', isNew: false, suggested: true, disk }).reason, 'mode');
+});
+
+test('변경 항목 상태 기계: 적용·충돌·버리기·끝내기', () => {
+  const disk = () => undefined;
+  const applied = CM.agentApplied<string>(undefined, { rel: 'a', uri: 'u', before: 'one', isNew: true, dirtyBefore: false });
+  const prop = CM.agentProposed(applied, { rel: 'a', uri: 'u', original: 'ONE', proposed: 'ONE!', isNew: false, suggested: true, disk });
+  // 적용하면 앞서 반영한 기록과 합친다(처음 원본·새 파일 여부·처음 저장 상태)
+  const merged = CM.developerApplied(prop, true);
+  assert.deepEqual([merged.status, merged.original, merged.isNew, merged.dirtyAtStart, 'prev' in merged], ['applied', 'one', true, false, false]);
+  // 합칠 것이 없으면 제안의 원본, 지금 저장 상태
+  const lone = CM.agentProposed<string>(undefined, { rel: 'b', uri: 'u', original: 'o', proposed: 'p', isNew: false, suggested: false, disk });
+  assert.deepEqual([CM.developerApplied(lone, true).original, CM.developerApplied(lone, true).dirtyAtStart], ['o', true]);
+  // 버리면 덮어 둔 기록이 남고, 없으면 항목이 없어진다
+  assert.equal(CM.discarded(prop), applied);
+  assert.equal(CM.discarded(lone), undefined);
+  // 충돌은 상태만 바뀐다
+  const conflict = CM.conflicted(lone);
+  assert.deepEqual([conflict.status, conflict.proposed, conflict.reason], ['conflict', 'p', 'checkout']);
+  assert.equal(CM.isUnresolved(conflict), true);
+  // 삭제 제안은 반영 기록을 prev로, 끝내면 prev·디스크 기준을 지운다
+  const del = CM.agentProposedOp(applied, { rel: 'a', uri: 'u', kind: 'delete', current: 'one', disk: Buffer.from('x') });
+  assert.deepEqual([del.status, del.proposed, del.prev], ['pending', '', applied]);
+  const done = CM.settled(del);
+  assert.deepEqual([done.status, 'prev' in done, 'diskSnapshot' in done], ['applied', false, false]);
+  const ren = CM.agentProposedOp<string>(undefined, { rel: 'r', uri: 'u', kind: 'rename', current: 'txt', to: 'r2', toUri: 'u2', disk: undefined });
+  assert.deepEqual([ren.proposed, ren.to, ren.toUri], ['txt', 'r2', 'u2']);
+});
+
+test('변경 항목 상태 기계: 저장 상태·자동 저장·화면 모양·되돌리기 건너뛰기', () => {
+  const a = CM.agentApplied<string>(undefined, { rel: 'a', uri: 'u', before: 'one', isNew: false, dirtyBefore: false });
+  assert.equal(CM.saveStateOf(a, true), 'dirty');
+  assert.equal(CM.saveStateOf(a, false), 'discarded');
+  assert.equal(CM.saveStateOf(CM.savedEdit(a), false), 'saved');
+  assert.equal(CM.mayAutoSave(a, false, false), true, '저장 안 된 변경이 없으면 저장해도 됨');
+  assert.equal(CM.mayAutoSave(a, true, true), true, '에이전트가 쓴 그대로면 됨');
+  assert.equal(CM.mayAutoSave(a, true, false), false, '개발자가 고쳤으면 안 됨');
+  assert.equal(CM.mayAutoSave({ ...a, dirtyAtStart: true }, true, true), false, '처음부터 개발자 변경이 있던 파일은 안 됨');
+  assert.equal(CM.mayAutoSave(undefined, true, true), false);
+  assert.deepEqual(CM.viewOf(a, 'discarded'), { rel: 'a', status: 'applied', isNew: false, kind: 'edit', saved: false, discarded: true });
+  const s = CM.agentProposed<string>(undefined, { rel: 's', uri: 'u', original: 'o', proposed: 'p', isNew: true, suggested: true, disk: () => undefined });
+  assert.deepEqual(CM.viewOf(s, undefined), { rel: 's', status: 'pending', isNew: true, kind: 'edit', suggested: true });
+  const del = CM.settled(CM.agentProposedOp<string>(undefined, { rel: 'd', uri: 'u', kind: 'delete', current: 'x', disk: undefined }));
+  assert.match(CM.rewindSkip(del, undefined, false) ?? '', /이미 적용한 삭제/);
+  assert.match(CM.rewindSkip(a, s, false) ?? '', /이미 적용한 제안/, '제안이던 것을 개발자가 적용했으면 건너뜀');
+  assert.equal(CM.rewindSkip(a, s, true), undefined, '에이전트가 바로 고친 기록이 있으면 되돌림');
+  assert.equal(CM.rewindSkip(a, a, false), undefined);
+  assert.equal(CM.rewindSkip(undefined, undefined, false), undefined);
+});

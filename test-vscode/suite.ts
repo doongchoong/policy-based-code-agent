@@ -1497,7 +1497,7 @@ export async function run(): Promise<void> {
       await suggestTwo();
       assert.match(await api.changes.apply('mix.txt'), /적용했습니다/);
       const merged = api.changes.get('mix.txt');
-      assert.deepEqual([merged?.status, merged?.original, merged?.prev], ['applied', 'one\ntwo\n', undefined], '적용하면 처음 원본으로 합친다');
+      assert.deepEqual([merged?.status, merged?.original, merged && 'prev' in merged ? merged.prev : undefined], ['applied', 'one\ntwo\n', undefined], '적용하면 처음 원본으로 합친다');
       assert.equal(await docText('mix.txt'), 'ONE\nTWO\n');
     } finally {
       await settingsG.update('editMode', undefined, vscode.ConfigurationTarget.Global);

@@ -120,13 +120,13 @@ export async function run(): Promise<void> {
   check('패널 오류 없음', () => assert.deepEqual(errors, []));
 
   flush();
-  const pending = api.changes.get('src/OrderController.java');
+  const pending = api.changes.pendingContent('src/OrderController.java');
   console.log(
     [
       `\n라이브 테스트 — ${model} @ ${server} (VS Code ${vscode.version})`,
       ...out,
       `\n변경 세트: ${api.changes.list().map((c) => `${c.rel}(${c.status})`).join(', ') || '없음'}`,
-      pending ? `\n--- OrderController.java 제안 ---\n${pending.proposed}` : '',
+      pending !== undefined ? `\n--- OrderController.java 제안 ---\n${pending}` : '',
       `--- OrderService.java (저장 전) ---\n${serviceDoc.getText()}`,
       `LLM 호출 ${llmCalls}회, 토큰 ${tokens.toLocaleString()}, ${((Date.now() - started) / 1000).toFixed(1)}초`,
       results.join('\n'),
