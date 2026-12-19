@@ -28,6 +28,8 @@ import {
   type EditPolicy,
 } from '../core/settings';
 import type { ChatMessage, ToolCall } from '../core/types';
+import { TurnLock } from '../core/turnLock';
+import { MessageRouter, type PanelMessage } from '../core/messageRouter';
 import { ChangeSet } from './changeSet';
 import { CheckoutPrompter, type CheckoutAnswer } from './checkout';
 import { loadConfig, localKeepPolicy, localSettings, readEndpoints, settingId, SettingsError, type AgentConfig } from './config';
@@ -130,10 +132,10 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   /** 마지막 대화에서 모델이 파일을 고칠 수 있었는지(edit_file·write_file을 허용했는지). 모르면 undefined */
   private canEdit?: boolean;
   private convo: Conversation = newConversation();
-  private abort?: AbortController;
-  private busy = false;
-  /** 답변 중이면 그 질문이 끝날 때 풀리는 약속(대화를 바꾸기 전에 기다린다) */
-  private running?: Promise<void>;
+  /** 답변 중인지·멈춤·끝나기 기다리기(대화를 바꾸기 전에 기다린다) */
+  private readonly turn = new TurnLock();
+  /** 패널 메시지 이름 → 처리 */
+  private readonly router = this.messageHandlers();
   private storeCache?: SessionStore | null;
   private readonly suggestOnly = new Set<string>();
   /** 화면이 실행 기록을 보고 있는지(그동안만 새 기록을 바로 보낸다) */
@@ -233,10 +235,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    * 그동안은 답변 중처럼 다른 질문을 받지 않고, 멈추거나 다른 대화로 바꾸면 'stopped'. 찾지 못하면 undefined.
    */
   private async recheckRestoredLimit(convo: Conversation): Promise<ContextLimit | undefined | 'stopped'> {
-    this.busy = true;
-    let release!: () => void;
-    this.running = new Promise<void>((r) => (release = r));
-    const abort = (this.abort = new AbortController());
+    const handle = this.turn.tryBegin();
+    if (!handle) return 'stopped';
+    const abort = handle;
     const log = (line: string) => this.log.info(line);
     this.post({ type: 'busy', busy: true });
     this.post({ type: 'phase', text: '세션 한도 확인 중…' });
@@ -255,12 +256,9 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       this.log.warn(`다시 연 대화의 세션 한도를 확인하지 못함: ${errorText(e)}`);
       return undefined;
     } finally {
-      this.busy = false;
-      if (this.abort === abort) this.abort = undefined;
       this.post({ type: 'phase', text: '' });
       this.post({ type: 'busy', busy: false });
-      this.running = undefined;
-      release();
+      handle.end();
     }
   }
 
@@ -310,17 +308,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
   /** 답변 중이면 멈추고 그 질문이 끝나(저장까지) 기다린 뒤 새 대화로 바꾼다. 답변 중이 아니면 바로 바꾼다. */
   newChat(): Promise<void> {
     // 답변 중이 아니면 기다리지 않고 바로 바꾼다. 바로 뒤에 온 질문이 이전 대화에 붙지 않게.
-    if (!this.running) {
+    if (!this.turn.busy) {
       this.switchTo(newConversation());
       return Promise.resolve();
     }
     return this.stopRunning().then(() => this.switchTo(newConversation()));
   }
 
-  private async stopRunning(): Promise<void> {
-    if (!this.running) return;
-    this.abort?.abort();
-    await this.running;
+  private stopRunning(): Promise<void> {
+    return this.turn.stop();
   }
 
   /** 화면의 대화를 바꾼다. 변경 세트는 대화와 상관없이 남는다. */
@@ -341,7 +337,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    * 그 질문을 입력창에 다시 넣는다(고쳐서 다시 보낼 수 있게). 실행 기록은 남긴다.
    */
   private async rewind(turn: number): Promise<void> {
-    if (this.busy) {
+    if (this.turn.busy) {
       this.post({ type: 'notice', text: '답변 중에는 되돌릴 수 없습니다. 멈춘 뒤 다시 누르세요.' });
       return;
     }
@@ -543,7 +539,7 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
    */
   async send(rawText: string, includeContext = true, attachPaths: unknown = []): Promise<void> {
     const text = rawText.trim();
-    if (!text || this.busy) return;
+    if (!text || this.turn.busy) return;
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder) {
       this.post({ type: 'error', text: '먼저 작업 폴더를 여세요.' });
@@ -588,16 +584,15 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       return;
     }
 
-    this.busy = true;
-    let release!: () => void;
-    this.running = new Promise<void>((r) => (release = r));
+    const handle = this.turn.tryBegin();
+    if (!handle) return;
     const convo = this.convo;
     if (!convo.title) {
       convo.title = titleFrom(text);
       this.postSession();
     }
     convo.turns++;
-    const abort = (this.abort = new AbortController());
+    const abort = handle;
     const t0 = Date.now();
     let log: RunLog | undefined;
     let outcome = 'error';
@@ -823,16 +818,13 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
       }
     } finally {
       this.changes.endTurn();
-      this.busy = false;
-      if (this.abort === abort) this.abort = undefined;
       this.post({ type: 'phase', text: '' });
       this.post({ type: 'turnEnd', ms: Date.now() - t0 });
       this.post({ type: 'busy', busy: false });
       log?.end(outcome, Date.now() - t0);
       this.saveConversation(convo, this.session);
       this.log.info(`끝 (${elapsed()})`);
-      this.running = undefined;
-      release();
+      handle.end();
     }
   }
 
@@ -1072,10 +1064,16 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: 'suggestNewChat', tokens: session.lastPromptTokens, compression: session.agent.compress });
   }
 
-  private async onMessage(m: { type: string; [k: string]: unknown }): Promise<void> {
-    const rel = typeof m.rel === 'string' ? m.rel : '';
-    switch (m.type) {
-      case 'ready':
+  /** 패널에서 온 메시지. 이름별 처리는 messageHandlers()에 모여 있다. */
+  private onMessage(m: unknown): Promise<void> {
+    return this.router.dispatch(m);
+  }
+
+  /** 패널 메시지 이름 → 처리. 화면이 보낸 값은 믿지 않고 여기서 모양을 확인한다. */
+  private messageHandlers(): MessageRouter {
+    const relOf = (m: PanelMessage) => (typeof m.rel === 'string' ? m.rel : '');
+    return new MessageRouter()
+      .on('ready', () => {
         // 화면을 새로 만들었으면(웹뷰 다시 불러오기 등) 지금 대화를 다시 그린다.
         this.postSession();
         if (this.convo.transcript.length) {
@@ -1084,103 +1082,68 @@ export class ChatViewProvider implements vscode.WebviewViewProvider {
         this.postChanges();
         if (this.session) this.postStatus(this.session);
         this.runLogOpen = false;
-        this.post({ type: 'busy', busy: this.busy });
+        this.post({ type: 'busy', busy: this.turn.busy });
         this.post({ type: 'compression', on: compressionSetting() });
         this.postAgent();
         this.postEditMode();
         if (this.session?.contextTokens) this.postContextUsage(this.session);
         else if (!this.session) this.postRestoredUsage(this.convo);
         this.postContext(true);
-        break;
-      case 'setCompression':
-        if (typeof m.on === 'boolean') await this.setCompression(m.on);
-        break;
-      case 'send':
-        await this.send(String(m.text ?? ''), m.context !== false, m.attachments);
-        break;
-      case 'fileSearch':
-        await this.searchFiles(String(m.query ?? ''), m.id);
-        break;
-      case 'stop':
-        this.abort?.abort();
-        break;
-      case 'diagnose':
-        await this.runDiagnosis();
-        break;
-      case 'checkout':
+      })
+      .on('setCompression', (m) => (typeof m.on === 'boolean' ? this.setCompression(m.on) : undefined))
+      .on('send', (m) => this.send(String(m.text ?? ''), m.context !== false, m.attachments))
+      .on('fileSearch', (m) => this.searchFiles(String(m.query ?? ''), m.id))
+      .on('stop', () => this.turn.abort())
+      .on('diagnose', () => this.runDiagnosis())
+      .on('checkout', (m) => {
         if (m.answer === 'continue' || m.answer === 'suggest') this.checkout.answer(String(m.id), m.answer);
-        break;
-      case 'diff':
+      })
+      .on('diff', async (m) => {
+        const rel = relOf(m);
         if (!(await this.changes.showDiff(rel))) {
           this.post({ type: 'notice', text: `${rel}은(는) 변경 세트에 없습니다. 이미 버렸거나 대화를 새로 시작했습니다.` });
         }
-        break;
-      case 'open': {
-        const target = this.changes.openTarget(rel);
+      })
+      .on('open', async (m) => {
+        const target = this.changes.openTarget(relOf(m));
         if (target) await vscode.window.showTextDocument(target, { preview: false });
-        break;
-      }
-      case 'apply':
-        this.post({ type: 'notice', text: await this.changes.apply(rel, { save: this.editMode() === 'auto' }) });
-        break;
-      case 'applyAll': {
+      })
+      .on('apply', async (m) => {
+        this.post({ type: 'notice', text: await this.changes.apply(relOf(m), { save: this.editMode() === 'auto' }) });
+      })
+      .on('applyAll', async () => {
         // 삭제·이름 바꾸기 제안은 하나씩 확인하고 적용하도록 모두 적용에서 뺀다.
         const save = this.editMode() === 'auto';
         for (const c of this.changes.pendingEdits()) {
           this.post({ type: 'notice', text: await this.changes.apply(c.rel, { save }) });
         }
-        break;
-      }
-      case 'setEditMode':
-        if (isEditMode(m.mode)) await this.setEditMode(m.mode);
-        break;
-      case 'discard':
-        this.changes.discard(rel);
-        break;
-      case 'setToken':
-        await this.tokens.signIn();
-        break;
-      case 'openSettings': {
+      })
+      .on('setEditMode', (m) => (isEditMode(m.mode) ? this.setEditMode(m.mode) : undefined))
+      .on('discard', (m) => this.changes.discard(relOf(m)))
+      .on('setToken', () => this.tokens.signIn())
+      .on('openSettings', async (m) => {
         // 화면이 특정 설정을 가리키면 그 설정을 연다(우리 확장 설정만).
         const query = typeof m.query === 'string' && /^codeAgent\.[A-Za-z]+$/.test(m.query) ? m.query : 'codeAgent';
         await vscode.commands.executeCommand('workbench.action.openSettings', query);
-        break;
-      }
-      case 'newChat':
-        await this.newChat();
-        break;
-      case 'listSessions':
-        this.postSessionList();
-        break;
-      case 'openSession':
-        if (isSessionId(m.id)) await this.openSession(m.id);
-        break;
-      case 'deleteSession':
-        if (isSessionId(m.id)) await this.deleteSession(m.id);
-        break;
-      case 'rewind':
-        if (typeof m.turn === 'number' && Number.isInteger(m.turn) && m.turn >= 0) await this.rewind(m.turn);
-        break;
-      case 'runLog':
+      })
+      .on('newChat', () => this.newChat())
+      .on('listSessions', () => this.postSessionList())
+      .on('openSession', (m) => (isSessionId(m.id) ? this.openSession(m.id) : undefined))
+      .on('deleteSession', (m) => (isSessionId(m.id) ? this.deleteSession(m.id) : undefined))
+      .on('rewind', (m) => (typeof m.turn === 'number' && Number.isInteger(m.turn) && m.turn >= 0 ? this.rewind(m.turn) : undefined))
+      .on('runLog', () => {
         this.runLogOpen = true;
         this.postRunLog();
-        break;
-      case 'runLogClose':
+      })
+      .on('runLogClose', () => {
         this.runLogOpen = false;
-        break;
-      case 'runLogRequest':
+      })
+      .on('runLogRequest', (m) => {
         if (typeof m.n === 'number' && m.id === this.convo.id) this.postRunRequest(m.n);
-        break;
-      case 'openLink':
-        await this.openLink(String(m.url ?? ''));
-        break;
-      case 'openFile':
-        await this.openFile(String(m.path ?? ''), typeof m.line === 'number' ? m.line : undefined);
-        break;
-      case 'copy':
-        if (typeof m.text === 'string') await vscode.env.clipboard.writeText(m.text.slice(0, COPY_MAX));
-        break;
-    }
+      })
+      .on('openLink', (m) => this.openLink(String(m.url ?? '')))
+      .on('openFile', (m) => this.openFile(String(m.path ?? ''), typeof m.line === 'number' ? m.line : undefined))
+      .on('copy', (m) => (typeof m.text === 'string' ? vscode.env.clipboard.writeText(m.text.slice(0, COPY_MAX)) : undefined));
   }
 
   /** 답변 속 링크. http/https/mailto만 연다(VS Code가 외부 사이트면 한 번 더 묻는다). */

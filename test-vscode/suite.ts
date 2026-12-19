@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
+import { panelToHostTypes } from '../test/protocolDoc';
 import * as vscode from 'vscode';
 import type { ChangeSet } from '../src/vsc/changeSet';
 import type { ChatViewProvider } from '../src/vsc/chatView';
@@ -1574,6 +1575,12 @@ export async function run(): Promise<void> {
     const notice = posted.find((m) => m.type === 'notice')?.text ?? '';
     assert.match(notice, /되돌린 파일 3개/);
     assert.doesNotMatch(notice, /되돌리지 않은 파일/);
+  });
+
+  await test('호스트가 처리하는 패널 메시지는 규격 문서의 "화면 → 호스트" 표와 같다', async () => {
+    const root = path.join(__dirname, '../..');
+    const handled = ((api.provider as Json).router.types() as string[]).slice().sort();
+    assert.deepEqual(handled, [...new Set(panelToHostTypes(root))].sort());
   });
 
   await test('새 대화는 시스템 프롬프트부터 다시 시작한다', async () => {
