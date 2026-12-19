@@ -1,0 +1,16 @@
+.vscode/**
+src/**
+test/**
+test-vscode/**
+scripts/**
+docs/**
+sample-workspace/**
+*.code-workspace
+out/test/**
+out/test-vscode/**
+**/*.map
+**/*.ts
+tsconfig.json
+node_modules/**
+*.vsix
+.gitignore

@@ -1,0 +1,449 @@
+import * as fs from 'node:fs';
+import * as vscode from 'vscode';
+import { TurnCheckpoints } from '../core/checkpoints';
+
+/**
+ * applied  : 쓰기 가능한 파일이라 편집기에 바로 반영함(저장 전). 삭제·이름 바꾸기는 개발자가 적용해 끝난 것
+ * pending  : 체크아웃 전이라 파일은 그대로 두고 수정 내용만 쌓아 둠. 삭제·이름 바꾸기는 늘 여기서 시작한다
+ * conflict : 적용하려 했지만 그사이 파일이 바뀌어 반영하지 않음
+ */
+export type ChangeStatus = 'applied' | 'pending' | 'conflict';
+
+/** edit: 내용 수정·새 파일, delete: 삭제 제안, rename: 이름 바꾸기(옮기기) 제안 */
+export type ChangeKind = 'edit' | 'delete' | 'rename';
+
+export interface Change {
+  rel: string;
+  uri: vscode.Uri;
+  kind: ChangeKind;
+  /** 처음 손댈 때의 내용. pending은 이 내용을 기준으로 적용 가능 여부(충돌)를 판단한다. */
+  original: string;
+  /** pending·conflict일 때 제안 내용 */
+  proposed: string;
+  status: ChangeStatus;
+  isNew: boolean;
+  /** 제안을 처음 만들 때 디스크 내용(바이트). 편집기가 아직 디스크 변경을 못 따라왔어도 충돌을 잡는다. */
+  diskSnapshot?: Buffer;
+  /** rename: 새 경로 */
+  to?: string;
+  toUri?: vscode.Uri;
+  /** 삭제·이름 바꾸기 제안이 덮은 편집 기록. 제안을 버리면 되살린다. */
+  prev?: Change;
+}
+
+/** 턴 단위 되돌리기: 질문이 처음 손대기 전의 상태 */
+interface Snapshot {
+  uri: vscode.Uri;
+  /** 그때의 변경 세트 항목(없었으면 undefined) */
+  entry?: Change;
+  /** 에이전트가 편집기에 바로 고치기 전 내용(바로 고친 경우만) */
+  text?: string;
+  /** 바로 고치기 전에 파일이 있었는지(write_file로 만든 새 파일이면 false) */
+  existed: boolean;
+}
+
+export interface RewindResult {
+  /** 되돌린 파일 */
+  reverted: string[];
+  /** 되돌리지 않은 파일과 이유 */
+  skipped: string[];
+}
+
+function cloneChange(c: Change | undefined): Change | undefined {
+  return c ? { ...c, ...(c.prev ? { prev: { ...c.prev } } : {}) } : undefined;
+}
+
+export interface ChangeView {
+  rel: string;
+  status: ChangeStatus;
+  isNew: boolean;
+  kind: ChangeKind;
+  to?: string;
+}
+
+const KIND_NAME: Record<Exclude<ChangeKind, 'edit'>, string> = { delete: '삭제', rename: '이름 바꾸기' };
+
+/** "삭제 제안" 같은 이름. 모델에게 주는 오류 글에 쓴다. */
+export function proposalName(c: Change): string {
+  return c.kind === 'edit' ? '수정 제안' : `${KIND_NAME[c.kind]} 제안`;
+}
+
+function exists(abs: string): boolean {
+  try {
+    fs.statSync(abs);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const SCHEME = 'codeagent';
+
+function openDocument(uri: vscode.Uri): vscode.TextDocument | undefined {
+  return vscode.workspace.textDocuments.find((d) => d.uri.scheme === 'file' && d.uri.fsPath === uri.fsPath);
+}
+
+function readBytes(abs: string): Buffer | undefined {
+  try {
+    return fs.readFileSync(abs);
+  } catch {
+    return undefined;
+  }
+}
+
+export function isWritable(abs: string): boolean {
+  try {
+    fs.accessSync(abs, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 에이전트가 이번 세션에서 손댄 파일 목록. diff 화면용 가상 문서(원본·제안)도 제공한다. */
+export class ChangeSet implements vscode.TextDocumentContentProvider, vscode.Disposable {
+  private readonly changes = new Map<string, Change>();
+  /** 턴 단위 되돌리기 기록 */
+  private readonly checkpoints = new TurnCheckpoints<Snapshot>();
+  /** 에이전트가 마지막으로 편집기에 써 둔 내용. 되돌릴 때, 그 뒤에 사람이 고쳤는지 본다. */
+  private readonly agentText = new Map<string, string>();
+  private readonly contentEmitter = new vscode.EventEmitter<vscode.Uri>();
+  private readonly updateEmitter = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.contentEmitter.event;
+  readonly onDidUpdate = this.updateEmitter.event;
+
+  get(rel: string): Change | undefined {
+    return this.changes.get(rel);
+  }
+
+  list(): ChangeView[] {
+    return [...this.changes.values()].map((c) => ({
+      rel: c.rel,
+      status: c.status,
+      isNew: c.isNew,
+      kind: c.kind,
+      ...(c.to ? { to: c.to } : {}),
+    }));
+  }
+
+  /** 체크아웃 대기 중인 수정 제안 내용. read_file·grep이 이 내용을 돌려줘서 편집이 꼬이지 않게 한다. */
+  pendingContent(rel: string): string | undefined {
+    const c = this.changes.get(rel);
+    return c && c.kind === 'edit' && c.status !== 'applied' ? c.proposed : undefined;
+  }
+
+  /** 아직 처리하지 않은 제안(수정·삭제·이름 바꾸기). 있으면 그 파일에 다른 작업을 겹쳐 쌓지 않는다. */
+  unresolved(rel: string): Change | undefined {
+    const c = this.changes.get(rel);
+    return c && c.status !== 'applied' ? c : undefined;
+  }
+
+  /** 적용하지 않은 이름 바꾸기 제안이 이 경로로 옮기려 하는지 */
+  renameTargetOf(rel: string): Change | undefined {
+    for (const c of this.changes.values()) if (c.kind === 'rename' && c.status !== 'applied' && c.to === rel) return c;
+    return undefined;
+  }
+
+  /** 질문 하나를 시작·끝낸다. 그동안 처음 손대는 파일마다 손대기 전 상태를 남긴다(턴 단위 되돌리기). */
+  beginTurn(scope: string, turn: number): void {
+    this.checkpoints.begin(scope, turn);
+  }
+
+  endTurn(): void {
+    this.checkpoints.end();
+  }
+
+  /** 그 대화의 turn번 질문부터 되돌릴 파일 기록이 있는지 */
+  hasCheckpoints(scope: string, turn: number): boolean {
+    return this.checkpoints.hasSince(scope, turn);
+  }
+
+  /** 대화를 지웠을 때 그 대화의 되돌리기 기록도 지운다. */
+  dropCheckpoints(scope: string): void {
+    this.checkpoints.drop(scope);
+  }
+
+  private snapshot(rel: string, uri: vscode.Uri, text?: string, existed = true): void {
+    this.checkpoints.touch(rel, () => ({ uri, entry: cloneChange(this.changes.get(rel)), ...(text !== undefined ? { text } : {}), existed }));
+  }
+
+  /**
+   * 그 대화의 turn번 질문 전으로 되돌린다: 그 뒤 질문들이 바로 고친 파일은 내용을, 쌓은 제안은 목록을 되돌린다.
+   * 에이전트가 고친 뒤 사람이 또 고친 파일, 개발자가 이미 적용한 제안은 건드리지 않고 skipped로 알린다.
+   */
+  async rewind(scope: string, turn: number): Promise<RewindResult> {
+    const out: RewindResult = { reverted: [], skipped: [] };
+    for (const [rel, list] of this.checkpoints.takeSince(scope, turn)) {
+      const first = list[0].state;
+      const textSnap = list.find((c) => c.state.text !== undefined)?.state;
+      const current = this.changes.get(rel);
+      if (current && current.status === 'applied' && current.kind !== 'edit') {
+        out.skipped.push(`${rel}: 개발자가 이미 적용한 ${KIND_NAME[current.kind]}라 되돌리지 않았습니다.`);
+        continue;
+      }
+      if (!textSnap && current?.status === 'applied' && first.entry?.status !== 'applied') {
+        out.skipped.push(`${rel}: 개발자가 이미 적용한 제안이라 되돌리지 않았습니다(편집기에서 되돌리세요).`);
+        continue;
+      }
+      if (textSnap) {
+        const why = await this.restoreText(rel, textSnap);
+        if (why) {
+          out.skipped.push(`${rel}: ${why}`);
+          continue;
+        }
+      }
+      if (first.entry) this.changes.set(rel, first.entry);
+      else this.changes.delete(rel);
+      const kept = first.entry?.status === 'applied' && first.entry.kind === 'edit';
+      const now = kept ? openDocument(first.uri)?.getText() : undefined;
+      if (now !== undefined) this.agentText.set(rel, now);
+      else this.agentText.delete(rel);
+      out.reverted.push(rel);
+      this.fire(rel);
+    }
+    return out;
+  }
+
+  /** 편집기 내용을 손대기 전으로. 못 하면 이유를 돌려준다. */
+  private async restoreText(rel: string, snap: Snapshot): Promise<string | undefined> {
+    const expected = this.agentText.get(rel);
+    let doc = openDocument(snap.uri);
+    if (!doc) {
+      if (!exists(snap.uri.fsPath)) return snap.existed ? '파일이 없어져 되돌리지 않았습니다.' : undefined;
+      doc = await vscode.workspace.openTextDocument(snap.uri);
+    }
+    if (expected === undefined || doc.getText() !== expected) {
+      return '에이전트가 고친 뒤 내용이 또 바뀌어 되돌리지 않았습니다(직접 확인하세요).';
+    }
+    const edit = new vscode.WorkspaceEdit();
+    if (!snap.existed) {
+      // 이 질문들이 새로 만든 파일: 지운다(files.enableTrash가 켜져 있으면 휴지통으로).
+      edit.deleteFile(snap.uri, { ignoreIfNotExists: true });
+      return (await vscode.workspace.applyEdit(edit)) ? undefined : '편집기가 새 파일 지우기를 거부했습니다.';
+    }
+    edit.replace(snap.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), snap.text ?? '');
+    return (await vscode.workspace.applyEdit(edit)) ? undefined : '편집기가 되돌리기를 거부했습니다.';
+  }
+
+  recordApplied(rel: string, uri: vscode.Uri, before: string, isNew = false): void {
+    this.snapshot(rel, uri, before, !isNew);
+    this.agentText.set(rel, openDocument(uri)?.getText() ?? '');
+    const c = this.changes.get(rel);
+    if (c?.status === 'applied' && c.kind === 'edit') return; // 처음 손대기 전 내용을 유지한다.
+    this.changes.set(rel, { rel, uri, kind: 'edit', original: before, proposed: '', status: 'applied', isNew });
+    this.fire(rel);
+  }
+
+  recordPending(rel: string, uri: vscode.Uri, original: string, proposed: string): void {
+    this.snapshot(rel, uri);
+    const c = this.changes.get(rel);
+    if (c && c.kind === 'edit' && c.status !== 'applied') {
+      c.proposed = proposed;
+      c.status = 'pending';
+    } else {
+      this.changes.set(rel, {
+        rel,
+        uri,
+        kind: 'edit',
+        original,
+        proposed,
+        status: 'pending',
+        isNew: false,
+        diskSnapshot: readBytes(uri.fsPath),
+      });
+    }
+    this.fire(rel);
+  }
+
+  /** 삭제 제안. 파일은 그대로 두고, 개발자가 적용해야 지운다. current는 지금 내용(비교 화면용, 바이너리면 빈 글). */
+  recordDelete(rel: string, uri: vscode.Uri, current: string): void {
+    this.recordOp({ rel, uri, kind: 'delete', original: current, proposed: '', status: 'pending', isNew: false });
+  }
+
+  /** 이름 바꾸기 제안. 파일은 원래 경로에 그대로 두고, 개발자가 적용해야 옮긴다. */
+  recordRename(rel: string, uri: vscode.Uri, to: string, toUri: vscode.Uri, current: string): void {
+    this.recordOp({ rel, uri, kind: 'rename', to, toUri, original: current, proposed: current, status: 'pending', isNew: false });
+  }
+
+  private recordOp(c: Change): void {
+    this.snapshot(c.rel, c.uri);
+    const prev = this.changes.get(c.rel);
+    this.changes.set(c.rel, {
+      ...c,
+      diskSnapshot: readBytes(c.uri.fsPath),
+      ...(prev?.status === 'applied' && prev.kind === 'edit' ? { prev } : {}),
+    });
+    this.fire(c.rel);
+  }
+
+  /** 체크아웃 대기 중인 수정 제안(삭제·이름 바꾸기는 하나씩 확인하고 적용하도록 뺀다) */
+  pendingEdits(): ChangeView[] {
+    return this.list().filter((c) => c.status === 'pending' && c.kind === 'edit');
+  }
+
+  /** 변경 세트에서 파일 이름을 눌렀을 때 열 문서. 지운 파일은 지우기 전 내용(읽기 전용)을, 옮긴 파일은 새 경로를 연다. */
+  openTarget(rel: string): vscode.Uri | undefined {
+    const c = this.changes.get(rel);
+    if (!c) return undefined;
+    if (c.status === 'applied' && c.kind === 'delete') return this.virtualUri(rel, 'original');
+    if (c.status === 'applied' && c.kind === 'rename' && c.toUri) return c.toUri;
+    return c.uri;
+  }
+
+  /** 개발자가 체크아웃한 뒤 "적용"을 누르면: 쓰기 권한과 충돌을 다시 확인하고 저장 전 상태로 반영한다. */
+  async apply(rel: string): Promise<string> {
+    const c = this.changes.get(rel);
+    if (!c || c.status === 'applied') return `${rel}: 적용할 제안이 없습니다.`;
+    if (c.kind === 'delete') return this.applyDelete(c);
+    if (c.kind === 'rename') return this.applyRename(c);
+    if (!isWritable(c.uri.fsPath)) return `${rel}: 아직 읽기 전용입니다. 체크아웃한 뒤 다시 적용하세요.`;
+
+    const doc = await vscode.workspace.openTextDocument(c.uri);
+    const disk = readBytes(c.uri.fsPath);
+    const diskChanged = c.diskSnapshot !== undefined && (disk === undefined || !disk.equals(c.diskSnapshot));
+    if (doc.getText() !== c.original || diskChanged) {
+      c.status = 'conflict';
+      this.fire(rel);
+      return `${rel}: 제안을 만든 뒤 파일이 바뀌어 적용하지 않았습니다(충돌). 비교 화면을 보고 버리거나 다시 요청하세요.`;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(c.uri, new vscode.Range(doc.positionAt(0), doc.positionAt(doc.getText().length)), c.proposed);
+    if (!(await vscode.workspace.applyEdit(edit))) {
+      return `${rel}: 편집기가 변경을 거부했습니다. 파일이 편집기에서 읽기 전용으로 열려 있으면 닫았다가 다시 적용하세요.`;
+    }
+    c.status = 'applied';
+    c.proposed = '';
+    this.fire(rel);
+    return `${rel}: 적용했습니다(저장 전 상태).`;
+  }
+
+  /**
+   * 삭제: 읽기 전용(형상관리 대상)이면 지우지 않는다. 형상관리 도구로 지워야 이력이 남기 때문이다.
+   * VS Code의 파일 지우기와 같은 길(WorkspaceEdit)이라 files.enableTrash가 켜져 있으면 휴지통으로 간다.
+   */
+  private async applyDelete(c: Change): Promise<string> {
+    const { rel } = c;
+    if (!exists(c.uri.fsPath)) {
+      this.settle(c);
+      return `${rel}: 이미 지워져 있습니다(형상관리 도구 등에서 지운 것으로 봅니다).`;
+    }
+    if (!isWritable(c.uri.fsPath)) {
+      return `${rel}: 읽기 전용 파일이라 지우지 않았습니다. 형상관리 대상이면 형상관리 도구에서 지우세요. 지운 뒤 적용을 누르면 목록이 정리됩니다.`;
+    }
+    if (openDocument(c.uri)?.isDirty) {
+      return `${rel}: 저장하지 않은 변경이 있어 지우지 않았습니다. 저장하거나 되돌린 뒤 다시 적용하세요.`;
+    }
+    const disk = readBytes(c.uri.fsPath);
+    if (c.diskSnapshot !== undefined && (disk === undefined || !disk.equals(c.diskSnapshot))) {
+      c.status = 'conflict';
+      this.fire(rel);
+      return `${rel}: 삭제를 제안한 뒤 파일이 바뀌어 지우지 않았습니다(충돌). 비교 화면을 보고 버리거나 다시 요청하세요.`;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    edit.deleteFile(c.uri, { ignoreIfNotExists: true });
+    if (!(await vscode.workspace.applyEdit(edit))) return `${rel}: 편집기가 삭제를 거부했습니다.`;
+    this.settle(c);
+    return `${rel}: 지웠습니다.`;
+  }
+
+  /**
+   * 이름 바꾸기: 읽기 전용이면 옮기지 않는다(형상관리 도구로 옮겨야 이력이 이어진다).
+   * 내용이 바뀐 것은 문제 삼지 않는다(옮기면 내용도 같이 간다). 새 경로에 파일이 생겼으면 충돌.
+   */
+  private async applyRename(c: Change): Promise<string> {
+    const { rel } = c;
+    const to = c.to!;
+    const toUri = c.toUri!;
+    const fromExists = exists(c.uri.fsPath);
+    const toExists = exists(toUri.fsPath);
+    if (!fromExists && toExists) {
+      this.settle(c);
+      return `${rel} → ${to}: 이미 옮겨져 있습니다(형상관리 도구 등에서 옮긴 것으로 봅니다).`;
+    }
+    if (!fromExists || toExists) {
+      c.status = 'conflict';
+      this.fire(rel);
+      return !fromExists
+        ? `${rel}: 파일이 없어져 옮기지 않았습니다(충돌). 버리거나 다시 요청하세요.`
+        : `${to}: 그 경로에 이미 파일이 있어 옮기지 않았습니다(충돌). 버리거나 다시 요청하세요.`;
+    }
+    if (!isWritable(c.uri.fsPath)) {
+      return `${rel}: 읽기 전용 파일이라 옮기지 않았습니다. 형상관리 대상이면 형상관리 도구에서 옮기세요. 옮긴 뒤 적용을 누르면 목록이 정리됩니다.`;
+    }
+    const edit = new vscode.WorkspaceEdit();
+    edit.renameFile(c.uri, toUri, { overwrite: false });
+    if (!(await vscode.workspace.applyEdit(edit))) return `${rel}: 편집기가 이름 바꾸기를 거부했습니다.`;
+    this.settle(c);
+    return `${rel} → ${to}: 옮겼습니다.`;
+  }
+
+  /** 삭제·이름 바꾸기를 끝난 것으로 표시한다(목록에는 무엇을 했는지 남긴다). */
+  private settle(c: Change): void {
+    c.status = 'applied';
+    c.prev = undefined;
+    c.diskSnapshot = undefined;
+    this.fire(c.rel);
+  }
+
+  discard(rel: string): void {
+    const c = this.changes.get(rel);
+    if (!c || c.status === 'applied') return;
+    // 편집 기록을 덮은 삭제·이름 바꾸기 제안이면 그 기록을 되살린다.
+    if (c.prev) this.changes.set(rel, c.prev);
+    else this.changes.delete(rel);
+    this.fire(rel);
+  }
+
+  /** 비교 화면을 연다. 변경 세트에 없으면(이미 버림) false. */
+  async showDiff(rel: string): Promise<boolean> {
+    const c = this.changes.get(rel);
+    if (!c) return false;
+    if (c.kind === 'delete') {
+      const title = c.status === 'applied' ? `${rel}: 지운 내용` : `${rel}: 삭제 제안`;
+      await vscode.commands.executeCommand('vscode.diff', this.virtualUri(rel, 'original'), this.virtualUri(rel, 'proposed'), title);
+      return true;
+    }
+    if (c.kind === 'rename') {
+      // 제안 단계에서는 내용이 같으니 파일을 열기만 한다. 옮긴 뒤에는 제안할 때 내용 ↔ 새 경로를 비교한다.
+      if (c.status === 'applied' && c.toUri) {
+        await vscode.commands.executeCommand('vscode.diff', this.virtualUri(rel, 'original'), c.toUri, `${rel} → ${c.to}`);
+      } else {
+        await vscode.window.showTextDocument(c.uri, { preview: true });
+      }
+      return true;
+    }
+    if (c.status === 'applied') {
+      await vscode.commands.executeCommand('vscode.diff', this.virtualUri(rel, 'original'), c.uri, `${rel}: 원본 ↔ 수정(저장 전)`);
+    } else {
+      await vscode.commands.executeCommand('vscode.diff', c.uri, this.virtualUri(rel, 'proposed'), `${rel}: 현재 ↔ 제안(체크아웃 대기)`);
+    }
+    return true;
+  }
+
+  virtualUri(rel: string, kind: 'original' | 'proposed'): vscode.Uri {
+    return vscode.Uri.from({ scheme: SCHEME, path: `/${rel}`, query: kind });
+  }
+
+  provideTextDocumentContent(uri: vscode.Uri): string {
+    const c = this.changes.get(uri.path.replace(/^\//, ''));
+    if (!c) return '';
+    return uri.query === 'proposed' ? c.proposed : c.original;
+  }
+
+  clear(): void {
+    this.changes.clear();
+    this.agentText.clear();
+    this.updateEmitter.fire();
+  }
+
+  dispose(): void {
+    this.contentEmitter.dispose();
+    this.updateEmitter.dispose();
+  }
+
+  private fire(rel: string): void {
+    this.contentEmitter.fire(this.virtualUri(rel, 'original'));
+    this.contentEmitter.fire(this.virtualUri(rel, 'proposed'));
+    this.updateEmitter.fire();
+  }
+}

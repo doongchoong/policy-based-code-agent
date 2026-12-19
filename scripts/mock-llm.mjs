@@ -1,0 +1,413 @@
+#!/usr/bin/env node
+// 실제 LLM 없이 확장을 시연하는 모의 서버. 확장의 기능별 주소를 모두 이 서버 한 곳으로 둘 수 있다.
+//   /v1/models, /v1/chat/completions   LLM API(OpenAI 호환)          → codeAgent.llmUrl = http://127.0.0.1:4000
+//   /config                            원격 설정                      → codeAgent.configUrl = http://127.0.0.1:4000/config
+//   /skills, /skills/{name}            스킬 목록과 SKILL.md 본문(지어낸 예시) → codeAgent.skillsUrl = http://127.0.0.1:4000/skills
+//   /mcp                               MCP 2026-07-28(무상태) 서버 흉내. 지어낸 "서비스 IO" 조회 툴 2개 → codeAgent.mcpUrl
+// 모델은 두 가지 중 하나:
+//   npm run mock                                             각본대로 움직이는 가짜 모델
+//     glob → read_file → (질문에 "고쳐/수정/바꿔"가 있으면) plan_edits → edit_file
+//     질문에 "서비스/전문/IO"가 있으면 load_skill → io_search_service → io_get_service_io
+//   UPSTREAM=https://opencode.ai/inference/go/openai npm run mock
+//     LLM 요청만 그 서버로 넘긴다(확장이 보낸 Authorization·세션 헤더를 그대로 전달). 스킬·MCP는 여기서 답한다.
+//     실제 모델이 스킬과 MCP 툴을 어떻게 쓰는지 볼 수 있다. MODEL로 모델 이름을 바꾼다.
+// 할 수 있는 일:
+//   /config가 allowedTools(할 수 있는 일 목록)를 준다. 확장은 목록에 있는 툴만 모델에게 준다.
+//   LLM 요청은 프록시처럼 검사한다: 툴 목록이나 지난 툴 호출에 목록 밖 툴이 있으면 403으로 막는다(확장을 고쳐 툴을 더해도 막힘).
+// 기본 포트 4000(PORT 환경 변수로 바꿈)
+import http from 'node:http';
+
+const PORT = Number(process.env.PORT ?? 4000);
+const UPSTREAM = (process.env.UPSTREAM ?? '').replace(/\/+$/, '');
+const MODEL = process.env.MODEL ?? (UPSTREAM ? 'deepseek-v4.1-flash' : 'mock-model');
+const SESSION_HEADER = process.env.SESSION_HEADER ?? (UPSTREAM.includes('opencode.ai') ? 'x-opencode-session' : '');
+let remainingRequests = 100;
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function lastUserText(messages) {
+  for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'user') return messages[i].content ?? '';
+  return '';
+}
+
+/** 마지막 user 메시지 이후의 툴 호출과 결과 목록 */
+function exchangesSinceUser(messages) {
+  const lastUser = messages.map((m) => m.role).lastIndexOf('user');
+  const out = [];
+  for (const m of messages.slice(lastUser + 1)) {
+    if (m.role === 'assistant' && m.tool_calls) {
+      for (const c of m.tool_calls) {
+        let args = {};
+        try {
+          args = JSON.parse(c.function.arguments || '{}');
+        } catch {}
+        out.push({ id: c.id, name: c.function.name, args, result: '' });
+      }
+    } else if (m.role === 'tool') {
+      const ex = out.find((e) => e.id === m.tool_call_id);
+      if (ex) ex.result = m.content ?? '';
+    }
+  }
+  return out;
+}
+
+function stripLineNumbers(result) {
+  return result
+    .split('\n')
+    .filter((l) => /^\s*\d+\t/.test(l))
+    .map((l) => l.replace(/^\s*\d+\t/, ''));
+}
+
+function commentFor(path) {
+  if (/\.(py|sh|rb|ya?ml|toml|properties)$/i.test(path)) return '# 에이전트 시연: 모의 서버가 추가한 줄';
+  if (/\.(sql)$/i.test(path)) return '-- 에이전트 시연: 모의 서버가 추가한 줄';
+  if (/\.(md|txt)$/i.test(path)) return '(에이전트 시연: 모의 서버가 추가한 줄)';
+  if (/\.(xml|html)$/i.test(path)) return '<!-- 에이전트 시연: 모의 서버가 추가한 줄 -->';
+  return '// 에이전트 시연: 모의 서버가 추가한 줄';
+}
+
+// ───────────── 지어낸 예시 스킬 ─────────────
+const SKILLS = {
+  'legacy-service-io': {
+    description: '레거시 서비스 IO(전문) 정의를 찾을 때. 서비스 ID, 입력·출력 필드, 필드 길이를 묻거나 서비스를 호출하는 코드를 쓸 때 먼저 읽는다.',
+    body: `---
+name: legacy-service-io
+description: 레거시 서비스 IO(전문) 정의를 찾을 때
+---
+# 서비스 IO 조회
+
+1. 서비스 ID를 모르면 io_search_service로 업무 이름(예: "주문취소")을 검색한다. 결과가 여러 건이면 개발자에게 어느 것인지 묻는다.
+2. 정확한 ID로 io_get_service_io를 불러 입력·출력 필드를 받는다. 필드를 추측해서 쓰지 않는다.
+3. 답할 때는 필드를 표로 보여 준다: 필드, 타입(길이), 필수, 설명.
+4. 결과 끝의 "기준" 시각을 함께 알린다(동기화 사본이라 최신이 아닐 수 있음).
+5. 코드에 전문을 매핑할 때는 필드 길이를 넘지 않는지 검사하는 코드를 함께 제안한다.`,
+  },
+  'mybatis-mapper-rules': {
+    description: 'MyBatis 매퍼 XML을 고치거나 새로 쓸 때 지키는 팀 규칙(파라미터 바인딩, 동적 SQL, 페이징).',
+    body: `---
+name: mybatis-mapper-rules
+description: MyBatis 매퍼 XML 팀 규칙
+---
+# MyBatis 매퍼 규칙
+
+- 값은 #{}로만 바인딩한다. \${}는 정렬 컬럼처럼 허용 목록으로 검사한 값에만 쓴다.
+- WHERE는 <where>와 <if>로 만든다. "WHERE 1=1"은 쓰지 않는다.
+- 페이징은 공통 include(paging.head / paging.tail)를 쓴다.
+- resultType 대신 resultMap을 쓰고, 컬럼 별칭은 카멜 표기로 맞춘다.`,
+  },
+  'commit-message': {
+    description: '커밋 메시지나 변경 요약을 쓸 때 쓰는 팀 형식.',
+    body: `---
+name: commit-message
+description: 팀 커밋 메시지 형식
+---
+# 커밋 메시지
+
+[업무코드] 한 줄 요약 (50자 이내)
+
+- 무엇을 왜 바꿨는지
+- 영향 받는 서비스 ID
+- 요청 번호: REQ-xxxx`,
+  },
+};
+
+// ───────────── 지어낸 레거시 서비스 IO (MCP 툴) ─────────────
+const SERVICES = [
+  {
+    id: 'SVC_ORD_001',
+    name: '주문취소',
+    input: [['ORD_NO', 'string(20)', 'Y', '주문번호'], ['CNCL_RSN_CD', 'string(2)', 'Y', '취소사유코드 01 고객요청, 02 재고부족'], ['USER_ID', 'string(12)', 'Y', '처리자 ID']],
+    output: [['RSLT_CD', 'string(4)', '', '0000 정상, E409 마감되어 취소 불가'], ['CNCL_DTM', 'string(14)', '', '취소일시 YYYYMMDDHH24MISS']],
+  },
+  {
+    id: 'SVC_ORD_002',
+    name: '주문조회',
+    input: [['ORD_NO', 'string(20)', 'Y', '주문번호']],
+    output: [['ORD_STAT_CD', 'string(2)', '', '10 접수, 20 결제, 30 마감, 90 취소'], ['ORD_AMT', 'number(15)', '', '주문금액'], ['CLOSE_DTM', 'string(14)', '', '마감일시(마감 전이면 빈 값)']],
+  },
+  {
+    id: 'SVC_ORD_010',
+    name: '주문취소이력조회',
+    input: [['ORD_NO', 'string(20)', 'Y', '주문번호'], ['FROM_DT', 'string(8)', 'N', '조회 시작일']],
+    output: [['HIST_CNT', 'number(5)', '', '이력 건수'], ['HIST_LIST', 'array', '', '취소 이력(CNCL_DTM, CNCL_RSN_CD, USER_ID)']],
+  },
+  {
+    id: 'SVC_DLV_003',
+    name: '배송상태조회',
+    input: [['ORD_NO', 'string(20)', 'Y', '주문번호']],
+    output: [['DLV_STAT_CD', 'string(2)', '', '10 준비, 20 출고, 30 배송중, 40 완료']],
+  },
+];
+const SYNCED = '2026-12-18 02:00 동기화 사본';
+
+const MCP_TOOLS = [
+  {
+    name: 'io_search_service',
+    title: '서비스 IO 검색',
+    description: '업무 이름이나 서비스 ID 일부로 레거시 서비스를 검색합니다. ID를 모르면 먼저 이것을 쓰세요. 최대 20건.',
+    inputSchema: { type: 'object', properties: { keyword: { type: 'string', description: '업무 이름 또는 서비스 ID 일부' } }, required: ['keyword'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'io_get_service_io',
+    title: '서비스 IO 상세',
+    description: '서비스 ID로 입력·출력 필드 정의를 가져옵니다. 정확한 ID가 필요합니다(io_search_service로 찾기).',
+    inputSchema: { type: 'object', properties: { serviceId: { type: 'string', description: '예: SVC_ORD_001' } }, required: ['serviceId'] },
+    annotations: { readOnlyHint: true },
+  },
+];
+
+// ───────────── 할 수 있는 일 ─────────────
+// 삭제·이름 바꾸기(delete_file, rename_file)는 넣지 않았다. 목록을 고치면 다음 대화부터 그대로 따른다.
+const ALLOWED_TOOLS = [
+  'read_file',
+  'glob',
+  'grep',
+  'plan_edits',
+  'edit_file',
+  'write_file',
+  'get_problems',
+  'todo_write',
+  'find_symbol',
+  'file_outline',
+  'go_to_definition',
+  'find_references',
+  'open_file',
+  'explore',
+  'load_skill',
+  ...MCP_TOOLS.map((t) => t.name),
+];
+
+/**
+ * 프록시 검사. 요청의 툴 목록과 대화 기록의 툴 호출이 모두 할 수 있는 일 목록 안에 있는지 본다.
+ * 밖이 있으면 그 이름들을 돌려준다(→ 403). 지난 호출까지 보는 것은, 확장을 고쳐 목록 밖 툴을 몰래 실행하고
+ * 결과를 돌려보내는 것도 막기 위해서다.
+ */
+function policyViolation(request) {
+  const allowed = new Set(ALLOWED_TOOLS);
+  const names = new Set();
+  for (const t of request.tools ?? []) names.add(t?.function?.name);
+  for (const m of request.messages ?? []) for (const c of m.tool_calls ?? []) names.add(c?.function?.name);
+  return [...names].filter((n) => typeof n === 'string' && !allowed.has(n));
+}
+
+function callMcpTool(name, args) {
+  const text = (t, isError = false) => ({ content: [{ type: 'text', text: t }], isError });
+  if (name === 'io_search_service') {
+    const kw = String(args.keyword ?? '').trim();
+    if (!kw) return text('keyword가 비어 있습니다. 업무 이름(예: 주문취소)으로 다시 검색하세요.', true);
+    const hits = SERVICES.filter((s) => s.name.includes(kw) || s.id.includes(kw.toUpperCase()) || kw.includes(s.name));
+    if (!hits.length) return text(`"${kw}"(으)로 검색된 서비스가 없습니다. 다른 업무 이름으로 검색하세요.`, true);
+    return text(`${hits.length}건 검색됨: ${hits.map((s) => `${s.id} ${s.name}`).join(', ')}. 정확한 ID로 io_get_service_io를 호출하세요. (기준: ${SYNCED})`);
+  }
+  if (name === 'io_get_service_io') {
+    const s = SERVICES.find((x) => x.id === String(args.serviceId ?? '').trim().toUpperCase());
+    if (!s) return text('서비스를 찾을 수 없습니다. io_search_service로 먼저 검색하세요.', true);
+    const rows = (list) => list.map(([f, t, req, d]) => `${f} ${t}${req === 'Y' ? ' 필수' : ''} ${d}`).join('\n');
+    return text(`${s.id} ${s.name}\n[입력]\n${rows(s.input)}\n[출력]\n${rows(s.output)}\n(기준: ${SYNCED})`);
+  }
+  return undefined;
+}
+
+function handleMcp(req, body) {
+  let msg;
+  try {
+    msg = JSON.parse(body || '{}');
+  } catch {
+    return { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'JSON이 아닙니다' } };
+  }
+  const reply = (result) => ({ jsonrpc: '2.0', id: msg.id, result });
+  const fail = (code, message) => ({ jsonrpc: '2.0', id: msg.id, error: { code, message } });
+  console.log(`[mock] MCP ${msg.method}${msg.params?.name ? ` ${msg.params.name}` : ''} (프로토콜 ${req.headers['mcp-protocol-version'] ?? '없음'})`);
+  if (msg.method === 'tools/list') return reply({ tools: MCP_TOOLS });
+  if (msg.method === 'tools/call') {
+    const r = callMcpTool(msg.params?.name, msg.params?.arguments ?? {});
+    return r ? reply(r) : fail(-32602, `없는 툴: ${msg.params?.name}`);
+  }
+  return fail(-32601, `지원하지 않는 메서드: ${msg.method}`);
+}
+
+/** LLM 요청을 UPSTREAM으로 넘긴다. 확장이 보낸 인증·세션 헤더를 그대로 붙이고, 응답은 흘려보낸다. */
+async function proxy(req, res, body) {
+  const headers = { 'content-type': 'application/json' };
+  for (const [k, v] of Object.entries(req.headers)) {
+    if (k === 'authorization' || k === 'accept' || k === 'user-agent' || k.startsWith('x-')) headers[k] = String(v);
+  }
+  const upstream = await fetch(`${UPSTREAM}${req.url}`, { method: req.method, headers, body: req.method === 'POST' ? body : undefined });
+  const out = {};
+  upstream.headers.forEach((v, k) => {
+    if (k === 'content-type' || k === 'retry-after' || k.startsWith('x-ratelimit-')) out[k] = v;
+  });
+  res.writeHead(upstream.status, out);
+  if (upstream.body) for await (const chunk of upstream.body) res.write(chunk);
+  res.end();
+}
+
+/** 대화 상태를 보고 다음 응답(text, call)을 정한다. */
+function decide(messages, toolNames) {
+  const wantsEdit = /고쳐|수정|바꿔|edit/i.test(lastUserText(messages));
+  const exchanges = exchangesSinceUser(messages);
+  const last = exchanges.at(-1);
+  const find = (name) => exchanges.filter((e) => e.name === name).at(-1);
+
+  // 레거시 서비스 IO 질문: 스킬을 읽고 MCP 툴로 찾는다.
+  if (/서비스|전문|\bIO\b/i.test(lastUserText(messages)) && toolNames.has('io_search_service')) {
+    const keyword = /취소이력/.test(lastUserText(messages)) ? '주문취소이력' : /취소/.test(lastUserText(messages)) ? '주문취소' : '주문';
+    if (!last && toolNames.has('load_skill')) return { text: '서비스 IO 조회 스킬을 먼저 읽겠습니다.\n', call: ['load_skill', { name: 'legacy-service-io' }] };
+    if (!last || last.name === 'load_skill') return { text: `"${keyword}" 서비스를 검색합니다.\n`, call: ['io_search_service', { keyword }] };
+    if (last.name === 'io_search_service') {
+      const id = /SVC_[A-Z]+_\d+/.exec(last.result)?.[0];
+      if (!id) return { text: `서비스를 찾지 못했습니다. ${last.result}` };
+      return { text: `${id}의 입출력을 확인합니다.\n`, call: ['io_get_service_io', { serviceId: id }] };
+    }
+    if (last.name === 'io_get_service_io') {
+      const lines = last.result.split('\n');
+      return { text: `## ${lines[0]}\n\n\`\`\`\n${lines.slice(1).join('\n')}\n\`\`\`\n\n(모의 서버 각본 답변입니다.)` };
+    }
+  }
+
+  if (!last) return { text: '워크스페이스를 둘러볼게요.\n', call: ['glob', { pattern: '**/*' }] };
+
+  switch (last.name) {
+    case 'glob': {
+      const paths = last.result.split('\n').map((l) => l.trim());
+      const file =
+        paths.find((l) => /\.(ts|js|java|py|go|cs|sql|xml)$/i.test(l)) ?? paths.find((l) => /\.(md|txt)$/i.test(l));
+      if (!file) return { text: '읽을 만한 텍스트 파일을 찾지 못했습니다.' };
+      return { text: `${file} 파일을 읽어 보겠습니다.\n`, call: ['read_file', { path: file }] };
+    }
+    case 'read_file': {
+      const path = last.args.path;
+      const lines = stripLineNumbers(last.result);
+      if (!wantsEdit) {
+        const first = lines.find((l) => l.trim()) ?? '';
+        return {
+          text: `${path}는 ${lines.length}줄짜리 파일입니다. 첫 줄은 "${first.trim()}"입니다.\n\n파일을 고치는 흐름을 보려면 "고쳐줘"라고 보내 보세요.`,
+        };
+      }
+      return { text: '고칠 파일 목록을 먼저 제시하겠습니다.\n', call: ['plan_edits', { paths: [path] }] };
+    }
+    case 'plan_edits': {
+      const read = find('read_file');
+      const path = read?.args.path;
+      const lines = stripLineNumbers(read?.result ?? '');
+      const content = lines.join('\n');
+      const target = lines.find((l) => l.trim().length > 3 && content.split(l).length === 2);
+      if (!path || !target) return { text: '한 곳만 가리키는 줄을 찾지 못해 고치지 않았습니다.' };
+      return {
+        text: `${path}에 시연용 줄을 하나 추가하겠습니다.\n`,
+        call: ['edit_file', { path, old_string: target, new_string: `${target}\n${commentFor(path)}` }],
+      };
+    }
+    case 'edit_file': {
+      if (last.result.includes('pending_checkout')) {
+        return {
+          text: '체크아웃 전이라 수정 내용을 변경 세트에 제안으로 쌓았습니다. 형상관리에서 체크아웃한 뒤, 아래 변경 세트에서 "적용"을 누르세요.',
+        };
+      }
+      if (last.result.startsWith('오류')) return { text: `편집하지 못했습니다. ${last.result}` };
+      return { text: '편집했습니다. 저장 전 상태이니 변경 세트의 "비교"로 확인한 뒤 저장하세요.' };
+    }
+    default:
+      return { text: '끝났습니다.' };
+  }
+}
+
+async function streamCompletion(res, messages, tools) {
+  const { text, call } = decide(messages, new Set((tools ?? []).map((t) => t.function?.name)));
+  remainingRequests = remainingRequests > 1 ? remainingRequests - 1 : 100;
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    'x-ratelimit-limit-requests': '100',
+    'x-ratelimit-remaining-requests': String(remainingRequests),
+    'x-ratelimit-remaining-tokens': String(remainingRequests * 1000),
+  });
+  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+  const id = `mock-${Date.now()}`;
+
+  for (let i = 0; i < text.length; i += 4) {
+    send({ id, model: MODEL, choices: [{ index: 0, delta: { content: text.slice(i, i + 4) } }] });
+    await sleep(25);
+  }
+  if (call) {
+    const [name, args] = call;
+    const json = JSON.stringify(args);
+    const half = Math.ceil(json.length / 2);
+    send({ id, model: MODEL, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${Date.now()}`, type: 'function', function: { name, arguments: json.slice(0, half) } }] } }] });
+    await sleep(50);
+    send({ id, model: MODEL, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: json.slice(half) } }] } }] });
+  }
+  send({ id, model: MODEL, choices: [{ index: 0, delta: {}, finish_reason: call ? 'tool_calls' : 'stop' }] });
+  const promptTokens = JSON.stringify(messages).length >> 2;
+  send({ id, model: MODEL, choices: [], usage: { prompt_tokens: promptTokens, completion_tokens: 20, total_tokens: promptTokens + 20 } });
+  res.end('data: [DONE]\n\n');
+}
+
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => (body += c));
+  req.on('end', async () => {
+    const json = (status, obj) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(obj));
+    try {
+      if (req.method === 'GET' && req.url === '/config') {
+        return json(200, {
+          model: MODEL,
+          harnessVersion: 'mock',
+          ...(SESSION_HEADER ? { sessionHeader: SESSION_HEADER } : {}),
+          allowedTools: ALLOWED_TOOLS,
+        });
+      }
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        let request = {};
+        try {
+          request = JSON.parse(body || '{}');
+        } catch {}
+        const bad = policyViolation(request);
+        if (bad.length) {
+          console.log(`[mock] 차단(목록 밖 툴): ${bad.join(', ')}`);
+          return json(403, {
+            error: {
+              type: 'policy',
+              code: 'tool_not_allowed',
+              message: `허용되지 않은 툴입니다: ${bad.join(', ')}`,
+              tools: bad,
+            },
+          });
+        }
+      }
+      if (req.method === 'GET' && req.url === '/skills') {
+        return json(200, { version: 'mock-1', skills: Object.entries(SKILLS).map(([name, s]) => ({ name, description: s.description })) });
+      }
+      const skill = req.method === 'GET' && /^\/skills\/([a-z0-9-]+)$/.exec(req.url ?? '');
+      if (skill) {
+        const s = SKILLS[skill[1]];
+        if (!s) return json(404, { error: { message: `없는 스킬: ${skill[1]}` } });
+        console.log(`[mock] 스킬 본문: ${skill[1]}`);
+        return res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8' }).end(s.body);
+      }
+      if (req.url === '/mcp') {
+        // 무상태 MCP는 POST만 받는다. GET(서버가 먼저 보내는 SSE)은 지원하지 않으면 405가 규격.
+        if (req.method !== 'POST') return res.writeHead(405, { Allow: 'POST' }).end();
+        return json(200, handleMcp(req, body));
+      }
+      if (UPSTREAM && req.url?.startsWith('/v1/')) {
+        console.log(`[mock] ${req.method} ${req.url} → ${UPSTREAM}`);
+        return await proxy(req, res, body);
+      }
+      if (req.method === 'GET' && req.url === '/v1/models') return json(200, { object: 'list', data: [{ id: MODEL, object: 'model' }] });
+      if (req.method === 'POST' && req.url === '/v1/chat/completions') {
+        const { messages = [], tools = [] } = JSON.parse(body || '{}');
+        console.log(`[mock] 요청: 메시지 ${messages.length}개, 툴 ${tools.length}개, 마지막 역할 ${messages.at(-1)?.role}`);
+        return await streamCompletion(res, messages, tools);
+      }
+      json(404, { error: { message: `없는 경로: ${req.method} ${req.url}` } });
+    } catch (e) {
+      json(500, { error: { message: String(e) } });
+    }
+  });
+});
+
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`모의 서버: http://127.0.0.1:${PORT}  (모델 ${MODEL}${UPSTREAM ? `, LLM은 ${UPSTREAM}로 중계` : ', 각본 모델'})`);
+});

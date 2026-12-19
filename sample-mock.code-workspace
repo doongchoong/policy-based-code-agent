@@ -1,0 +1,9 @@
+{
+  "folders": [{ "path": "sample-workspace" }],
+  "settings": {
+    "codeAgent.llmUrl": "http://127.0.0.1:4000",
+    "codeAgent.configUrl": "http://127.0.0.1:4000/config",
+    "codeAgent.skillsUrl": "http://127.0.0.1:4000/skills",
+    "codeAgent.mcpUrl": "http://127.0.0.1:4000/mcp"
+  }
+}

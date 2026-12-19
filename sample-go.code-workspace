@@ -1,0 +1,8 @@
+{
+  "folders": [{ "path": "sample-workspace" }],
+  "settings": {
+    "codeAgent.llmUrl": "https://opencode.ai/inference/go/openai",
+    "codeAgent.model": "deepseek-v4.1-flash",
+    "codeAgent.sessionHeader": "x-opencode-session"
+  }
+}

@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<!--
+  채팅 패널 미리보기. VS Code·이클립스 없이 브라우저로 media/chat.js, markdown.js, chat.css가 그리는 화면을 본다.
+  같은 패널(webview-panel.html)을 VS Code 테마 두 가지와 이클립스용 기본 테마 두 가지로 나란히 띄운다.
+  확장 폴더에서 정적 서버를 띄우고(python3 -m http.server 5180) /scripts/webview-preview.html 을 연다.
+-->
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>채팅 패널 미리보기</title>
+<style>
+  body {
+    margin: 0;
+    padding: 16px 20px 28px;
+    background: #0e0e10;
+    color: #ddd;
+    font: 13px -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Apple SD Gothic Neo', sans-serif;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  h1 {
+    font-size: 15px;
+    margin: 0;
+    font-weight: 600;
+  }
+  .seg {
+    display: inline-flex;
+    border: 1px solid #3a3a3e;
+    border-radius: 7px;
+    overflow: hidden;
+  }
+  .seg button,
+  .replay {
+    border: none;
+    background: transparent;
+    color: #bbb;
+    padding: 5px 12px;
+    font: inherit;
+    cursor: pointer;
+  }
+  .seg button + button {
+    border-left: 1px solid #3a3a3e;
+  }
+  .seg button[aria-pressed='true'] {
+    background: #2a5bd7;
+    color: #fff;
+  }
+  .replay {
+    border: 1px solid #3a3a3e;
+    border-radius: 7px;
+  }
+  .note {
+    color: #888;
+    font-size: 12px;
+  }
+  .grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+  }
+  figure {
+    margin: 0;
+  }
+  figcaption {
+    font-size: 12px;
+    color: #999;
+    margin-bottom: 6px;
+  }
+  iframe {
+    width: 360px;
+    height: 720px;
+    border: 1px solid #333;
+    border-radius: 8px;
+    display: block;
+    background: #fff;
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>채팅 패널 미리보기</h1>
+  <div class="seg" role="group" aria-label="장면">
+    <button data-scene="chat">대화</button>
+    <button data-scene="stream">스트리밍</button>
+    <button data-scene="empty">빈 화면</button>
+  </div>
+  <button class="replay" id="replay">다시 재생</button>
+  <span class="note">패널에서 직접 보내기·중단·체크아웃·연결 확인을 눌러 볼 수 있습니다(가짜 응답).</span>
+</header>
+<div class="grid" id="grid"></div>
+<script>
+  const VARIANTS = [
+    { host: 'vscode', theme: 'dark', label: 'VS Code · Dark Modern' },
+    { host: 'vscode', theme: 'light', label: 'VS Code · Light Modern' },
+    { host: 'eclipse', theme: 'light', label: '이클립스 · 기본 밝은 팔레트' },
+    { host: 'eclipse', theme: 'dark', label: '이클립스 · 기본 어두운 팔레트' },
+  ];
+  const grid = document.getElementById('grid');
+  const params = new URLSearchParams(location.search);
+  let scene = params.get('scene') || 'chat';
+  const only = params.get('only'); // 예: ?only=0,2
+
+  function render() {
+    grid.replaceChildren();
+    VARIANTS.forEach((v, i) => {
+      if (only && !only.split(',').includes(String(i))) return;
+      const fig = document.createElement('figure');
+      const cap = document.createElement('figcaption');
+      cap.textContent = v.label;
+      const frame = document.createElement('iframe');
+      frame.title = v.label;
+      frame.src = `webview-panel.html?host=${v.host}&theme=${v.theme}&scene=${scene}&t=${Date.now()}`;
+      fig.append(cap, frame);
+      grid.append(fig);
+    });
+    document.querySelectorAll('.seg button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.scene === scene)));
+  }
+  document.querySelectorAll('.seg button').forEach((b) =>
+    b.addEventListener('click', () => {
+      scene = b.dataset.scene;
+      render();
+    }),
+  );
+  document.getElementById('replay').addEventListener('click', render);
+  render();
+</script>
+</body>
+</html>
