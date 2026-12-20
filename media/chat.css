@@ -1157,6 +1157,11 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   font-size: 12px;
 }
 
+.ca-card-label {
+  color: var(--ca-muted);
+  font-size: 11px;
+}
+
 .ca-card-files {
   display: flex;
   flex-direction: column;
@@ -1204,8 +1209,22 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   color: var(--ca-muted);
 }
 
-.ca-card-result.ca-answer-continue {
+.ca-card-result.ca-answer-continue,
+.ca-card-result.ca-answer-run {
   color: var(--ca-ok);
+}
+
+.ca-card-command {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 5px;
+  background: var(--ca-hover);
+  font-family: var(--ca-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 160px;
+  overflow: auto;
 }
 
 .ca-card.ca-resolved {

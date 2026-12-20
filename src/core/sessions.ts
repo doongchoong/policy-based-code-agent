@@ -76,6 +76,8 @@ const RECORDED = new Set([
   'toolEnd',
   'checkout',
   'checkoutResolved',
+  'runConfirm',
+  'runConfirmResolved',
   'notice',
   'error',
   'memory',

@@ -8,6 +8,7 @@ import { DEFAULT_KEEP, type KeepPolicy } from './sessions';
 import { isAbortError } from './types';
 import type { ContextLimit } from './policy/limit';
 import { EDIT_MODES, effectiveEditMode, isEditMode, type EditMode, type EditPolicy } from './policy/edit';
+import { EXEC_OFF, execValueProblem, readExecPolicy, type ExecPolicy } from './policy/exec';
 
 /** 로컬 설정. IDE 설정 화면에 나오는 항목과 같다. */
 export interface Settings {
@@ -222,6 +223,11 @@ export interface AgentConfig extends Endpoints {
   /** 대화 목록 보관 기준(대화 수·날짜) */
   keep: KeepPolicy;
   sessionHeader: string;
+  /**
+   * 실행 권한(원격 설정의 exec). 원격 설정이 없거나 주지 않으면 꺼져 있다(로컬 설정으로는 켤 수 없다).
+   * 규칙은 core/policy/exec.ts, 문서는 docs/server-spec.md 12장
+   */
+  exec: ExecPolicy;
   /** 원격 설정이 준 하네스(없으면 내장 하네스) */
   harness?: string;
   harnessVersion?: string;
@@ -289,6 +295,7 @@ export const REMOTE_CONFIG_KEYS = [
   'allowedTools',
   'harness',
   'harnessVersion',
+  'exec',
 ] as const;
 
 type RemoteKey = (typeof REMOTE_CONFIG_KEYS)[number];
@@ -312,6 +319,8 @@ export function remoteValueProblem(key: RemoteKey, v: unknown): string | undefin
     case 'harness':
     case 'harnessVersion':
       return typeof v === 'string' ? undefined : '글이어야 함';
+    case 'exec':
+      return execValueProblem(v);
     default:
       return (COUNT_KEYS.has(key) ? isCount(v) : isPositive(v)) ? undefined : COUNT_KEYS.has(key) ? '0 이상 정수여야 함' : '양수여야 함';
   }
@@ -340,6 +349,8 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
   // 세션 한도는 정책(원격 설정)이 먼저, 없으면 로컬 설정
   let contextWindowFrom: AgentConfig['contextWindowFrom'] = local.contextWindowTokens > 0 ? 'local' : undefined;
   let editPolicy: EditPolicy | undefined;
+  // 실행 권한은 원격 설정에서만 받는다. 서버가 없으면 꺼져 있다(서버가 없을 때 모든 기능이 열린다는 규칙의 예외).
+  let exec: ExecPolicy = { ...EXEC_OFF, tasks: [], allow: [] };
   const remote = endpoints.configUrl ? await fetchJson(endpoints.configUrl, authFor(endpoints.configUrl), opts) : undefined;
   const remoteOk = !!remote && typeof remote === 'object' && !Array.isArray(remote);
   if (endpoints.configUrl && !remoteOk) {
@@ -376,6 +387,7 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
     if (Array.isArray(r.allowedTools)) allowedTools = [...new Set(r.allowedTools.filter(isText))];
     if (isText(r.harness)) harness = r.harness;
     if (isText(r.harnessVersion)) harnessVersion = r.harnessVersion;
+    if ('exec' in r) exec = readExecPolicy(r.exec);
     source = '원격 설정';
   }
 
@@ -410,6 +422,7 @@ export async function resolveConfig(raw: RawSettings, token: string | undefined,
     ...(editPolicy ? { editPolicy } : {}),
     keep: { maxCount: merged.sessionKeepCount, maxDays: merged.sessionKeepDays },
     sessionHeader: merged.sessionHeader,
+    exec,
     ...(allowedTools ? { allowedTools } : {}),
     ...(harness ? { harness } : {}),
     ...(harnessVersion ? { harnessVersion } : {}),

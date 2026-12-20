@@ -529,6 +529,7 @@
     go_to_definition: { icon: 'goto', label: '정의 찾기', target: (a) => `${a.symbol ?? ''} · ${a.path ?? ''}:${a.line ?? ''}` },
     find_references: { icon: 'search', label: '참조 찾기', target: (a) => `${a.symbol ?? ''} · ${a.path ?? ''}:${a.line ?? ''}` },
     open_file: { icon: 'open', label: '편집기에 열기', target: (a) => `${a.path ?? ''}${a.line ? `:${a.line}` : ''}` },
+    run_task: { icon: 'play', label: '실행', target: (a) => String(a.name ?? a.command ?? '').slice(0, 120) },
     explore: { icon: 'agent', label: '하위 에이전트', target: (a) => String(a.task ?? '').split('\n')[0].slice(0, 80) },
     todo_write: {
       icon: 'list',
@@ -675,6 +676,59 @@
     card.append(head, text, files, actions);
     cards.set(m.id, card);
     append(card);
+  }
+
+  const RUN_RESULT = {
+    run: '실행함',
+    skip: '건너뜀',
+    timeout: '응답이 없어 돌리지 않음',
+  };
+
+  /**
+   * 실행 확인 카드: 모델이 돌리려는 명령을 보여 주고 실행·건너뛰기를 받는다.
+   * save가 있으면 저장하지 않은 수정 파일을 보여 주고(누르면 비교 화면) '저장하고 실행'으로 묻는다.
+   * @param {{id: string, title: string, command: string, cwd?: string, reason?: string, save?: string[]}} m
+   */
+  function addRunConfirm(m) {
+    const save = Array.isArray(m.save) ? m.save.filter((p) => typeof p === 'string') : [];
+    const runLabel = save.length ? '저장하고 실행' : '실행';
+    const card = el('div', 'ca-card ca-card-warn');
+    if (save.length) card.dataset.save = '1';
+    const head = el('div', 'ca-card-head');
+    head.append(icon('play'), el('span', undefined, `실행 확인 · ${m.title}`));
+    const text = el('div', 'ca-card-text', `${m.reason ?? ''} 돌려도 되면 ${runLabel}을 누르세요.${m.cwd ? ` 작업 폴더: ${m.cwd}` : ''}`.trim());
+    const cmd = el('pre', 'ca-card-command', String(m.command ?? ''));
+    card.append(head, text, cmd);
+    if (save.length) {
+      const files = el('div', 'ca-card-files');
+      for (const rel of save) {
+        const b = button('ca-file-link', rel, 'file', `${rel}: 저장 전 수정 비교`);
+        b.addEventListener('click', () => host.post({ type: 'diff', rel }));
+        files.append(b);
+      }
+      card.append(el('div', 'ca-card-label', `저장할 파일 ${save.length}개 (누르면 비교 화면)`), files);
+    }
+    const actions = el('div', 'ca-card-actions');
+    const ok = button('ca-btn ca-btn-primary', runLabel);
+    const skip = button('ca-btn ca-btn-secondary', '건너뛰기');
+    ok.addEventListener('click', () => host.post({ type: 'runConfirm', id: m.id, answer: 'run' }));
+    skip.addEventListener('click', () => host.post({ type: 'runConfirm', id: m.id, answer: 'skip' }));
+    actions.append(ok, skip);
+    card.append(actions);
+    cards.set(m.id, card);
+    append(card);
+  }
+
+  /** @param {{id: string, answer: string}} m */
+  function resolveRunConfirm(m) {
+    const card = cards.get(m.id);
+    if (!card) return;
+    card.classList.add('ca-resolved');
+    const result = el('div', `ca-card-result ca-answer-${m.answer}`);
+    result.append(icon(m.answer === 'run' ? 'check' : 'info'));
+    const label = m.answer === 'run' && card.dataset.save ? '저장하고 실행함' : /** @type {any} */ (RUN_RESULT)[m.answer] ?? m.answer;
+    result.append(el('span', undefined, label));
+    card.querySelector('.ca-card-actions')?.replaceWith(result);
   }
 
   /** @param {{id: string, answer: string}} m */
@@ -1579,12 +1633,13 @@
 
   /** 다시 그릴 수 있는 메시지(호스트가 기록하는 것과 같다) */
   const REPLAYABLE = new Set([
-    'user', 'todos', 'delta', 'assistantEnd', 'toolStart', 'toolEnd', 'checkout', 'checkoutResolved', 'notice', 'error', 'memory', 'turnEnd',
+    'user', 'todos', 'delta', 'assistantEnd', 'toolStart', 'toolEnd', 'checkout', 'checkoutResolved', 'runConfirm', 'runConfirmResolved',
+    'notice', 'error', 'memory', 'turnEnd',
   ]);
 
   /**
    * 저장해 둔 대화(또는 화면을 새로 만들었을 때 지금 대화)를 기록대로 다시 그린다.
-   * past면 끝난 대화라서, 답하지 않은 체크아웃 카드는 더 누를 수 없게 한다.
+   * past면 끝난 대화라서, 답하지 않은 체크아웃·실행 확인 카드는 더 누를 수 없게 한다.
    * @param {{transcript?: any[], past?: boolean}} m
    */
   function replay(m) {
@@ -1732,6 +1787,12 @@
         break;
       case 'checkoutResolved':
         resolveCheckout(m);
+        break;
+      case 'runConfirm':
+        addRunConfirm(m);
+        break;
+      case 'runConfirmResolved':
+        resolveRunConfirm(m);
         break;
       case 'notice':
         addNotice(String(m.text ?? ''));

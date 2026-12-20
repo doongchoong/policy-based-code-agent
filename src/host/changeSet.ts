@@ -144,6 +144,12 @@ export class ChangeSet implements Disposable {
     return ok;
   }
 
+  /** 반영한 수정을 저장한다(실행 확인의 '저장하고 실행'). 반영한 수정이 아니거나 저장하지 못하면 false */
+  async saveApplied(rel: string): Promise<boolean> {
+    const c = this.changes.get(rel);
+    return M.isAppliedEdit(c) ? this.save(rel, c.uri) : false;
+  }
+
   /** 적용하지 않은 수정 제안 내용(체크아웃 대기·'제안만' 모드). read_file·grep이 이 내용을 돌려줘서 편집이 꼬이지 않게 한다. */
   pendingContent(rel: string): string | undefined {
     const c = this.changes.get(rel);

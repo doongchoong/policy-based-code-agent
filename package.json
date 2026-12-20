@@ -2,7 +2,7 @@
   "name": "policy-based-code-agent",
   "displayName": "정책 기반 코드 에이전트",
   "description": "Policy-based Code Agent — 할 수 있는 일을 정책이 정하는 코드 에이전트. 프로그램을 실행하지 않고, 코드를 찾아 읽고 고친 내용을 제안합니다.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -269,7 +269,7 @@
         "codeAgent.checkoutTimeoutSec": {
           "type": "number",
           "default": 600,
-          "description": "체크아웃 요청에 이 시간 동안 답이 없으면 '제안으로만 받기'로 처리합니다(초)."
+          "description": "체크아웃 요청에 이 시간 동안 답이 없으면 '제안으로만 받기'로 처리합니다(초). 실행 확인에 답이 없을 때도 이 시간이 지나면 돌리지 않습니다."
         }
       }
     }

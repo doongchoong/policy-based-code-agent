@@ -7,7 +7,7 @@ import { tokenGetterFor } from '../../core/llm';
 import { McpClient, toAgentTools, type HttpOptions } from '../../core/mcp';
 import { createOpenFileTool } from '../../core/openFile';
 import { PathGuard } from '../../core/pathGuard';
-import { effectiveEditMode } from '../../core/policy/edit';
+import { effectiveEditMode, type EditMode } from '../../core/policy/edit';
 import { resolveContextWindow } from '../../core/settings';
 import { fetchSkillBody, fetchSkillIndex, loadSkillTool, type SkillIndex } from '../../core/skills';
 import { buildSubagentPrompt, createSubagentTool, SUBAGENT_TOOL, subagentTools } from '../../core/subagent';
@@ -19,6 +19,9 @@ import type { AgentConfig, LocalConfig } from '../config';
 import type { Folder, Ide } from '../ide';
 import { HostEditorOpener } from '../openFile';
 import { createProblemsTool } from '../problems';
+import { findProgram } from '../exec';
+import type { RunConfirmPrompter } from '../runConfirm';
+import { availableExec, createRunTool, withRunConfirm } from '../runTask';
 import { createLocalTools } from '../tools';
 import type { EditModeView } from './editModeView';
 import type { PanelPort } from './panelPort';
@@ -34,6 +37,7 @@ export interface SessionFactoryDeps {
   state: ChatState;
   changes: ChangeSet;
   checkout: CheckoutPrompter;
+  runConfirm: RunConfirmPrompter;
   editMode: EditModeView;
   usage: UsageView;
 }
@@ -55,6 +59,7 @@ export class SessionFactory {
     const has = (name: string) => toolAllowed(name, policy);
     // 작업 모드: 이 대화의 정책을 씌워, 고칠 때마다 지금 로컬 설정을 읽는다(대화 중에 바꾸면 다음 편집부터).
     const modeBefore = editMode.adoptPolicy(config.editPolicy);
+    const mode = () => effectiveEditMode(this.d.config.settings().editMode, config.editPolicy);
     const local = createLocalTools({
       guard,
       root: folder.root,
@@ -64,7 +69,7 @@ export class SessionFactory {
       checkout: this.d.checkout,
       suggestOnly: this.d.state.suggestOnly,
       has,
-      mode: () => effectiveEditMode(this.d.config.settings().editMode, config.editPolicy),
+      mode,
     });
     const nav = ide.navigator(guard);
     local.push(
@@ -76,8 +81,11 @@ export class SessionFactory {
       // 개발자가 열어 달라고 한 파일·위치를 편집기에 띄운다(화면만 바꿈).
       createOpenFileTool(new HostEditorOpener(guard, ide.docs, ide.workbench)),
     );
+    // 실행 권한(원격 설정의 exec): PC에 도구가 없는 작업은 빼고 개발자에게 알린다.
+    const run = this.runTool(config, folder.root, guard, mode);
+    if (run) local.push(run);
     // 끈 로컬 툴과 하위 에이전트 툴의 이름도 MCP 툴이 쓰지 못하게 잡아 둔다.
-    const ext = await this.loadServerTools(config, signal, convo.id, new Set([...local.map((t) => t.name), SUBAGENT_TOOL]), policy);
+    const ext = await this.loadServerTools(config, signal, convo.id, new Set([...local.map((t) => t.name), SUBAGENT_TOOL]), policy, mode);
     // 허용하지 않은 툴은 모델에게 주지 않는다(툴 목록에 없으면 모델은 그런 기능이 있는 줄 모른다).
     const { tools, dropped } = pickTools([...local, ...ext.tools], policy);
     editMode.sessionTools(
@@ -148,6 +156,33 @@ export class SessionFactory {
     return session;
   }
 
+  /** 실행 툴(run_task). 실행 권한이 꺼져 있거나 PC에 도구가 하나도 없으면 undefined */
+  private runTool(config: AgentConfig, root: string, guard: PathGuard, mode: () => EditMode): Tool | undefined {
+    if (config.exec.level === 'off') return undefined;
+    const { log } = this.d.ide;
+    const { exec, missing } = availableExec(config.exec, (name) => findProgram(name, root));
+    for (const m of missing) {
+      log.warn(`실행 권한: ${m.what}에 필요한 도구가 없음: ${m.tools.join(', ')}`);
+      this.d.port.notice(`${m.what}에 필요한 도구(${m.tools.join(', ')})를 PC에서 찾지 못해 모델에게 주지 않습니다. 도구를 설치하거나 관리자에게 문의하세요.`);
+    }
+    const tool = createRunTool({
+      root,
+      guard,
+      exec,
+      changes: this.d.changes,
+      confirm: this.d.runConfirm,
+      mode,
+      maxChars: config.maxToolResultChars,
+      notify: (text) => this.d.port.notice(text),
+    });
+    log.info(
+      tool
+        ? `실행 권한: ${exec.level === 'tasks' ? `작업 ${exec.tasks.map((t) => t.name).join(', ')}` : `명령(${exec.allow.join(', ')})`}${exec.confirm ? ', 매번 확인' : ''}`
+        : '실행 권한: 쓸 수 있는 작업이 없어 실행 툴을 주지 않음',
+    );
+    return tool;
+  }
+
   /**
    * 스킬 목록(skillsUrl)과 MCP 툴 목록(mcpUrl의 tools/list)을 함께 받는다. 대화마다 첫 질문 때 한 번.
    * 받지 못하면 알리고 그것 없이 진행한다(로컬 툴은 그대로).
@@ -158,6 +193,7 @@ export class SessionFactory {
     sessionId: string,
     reserved: Set<string>,
     policy: ToolPolicy,
+    mode: () => EditMode,
   ): Promise<{ skills?: SkillIndex; tools: Tool[]; labels: Record<string, string> }> {
     const { port } = this.d;
     const { log, tokens } = this.d.ide;
@@ -197,8 +233,10 @@ export class SessionFactory {
 
     if (mcp && mcpTools.status === 'fulfilled' && mcpTools.value) {
       const { tools, skipped } = toAgentTools(mcp, mcpTools.value, reserved);
-      out.tools.push(...tools);
       for (const info of mcpTools.value) if (info.title && !skipped.includes(info.name)) out.labels[info.name] = info.title;
+      // 읽기 전용이라고 밝히지 않은 툴(시험 실행)은 run_task와 같은 기준으로 돌리기 전에 묻는다.
+      const confirm = { confirm: this.d.runConfirm, mode, policy: config.exec.confirm };
+      out.tools.push(...tools.map((t) => (t.readOnly ? t : withRunConfirm(t, out.labels[t.name] ?? t.name, confirm))));
       log.info(`MCP 툴 ${tools.length}개: ${tools.map((x) => x.name).join(', ') || '없음'}`);
       if (skipped.length) log.warn(`이름이 겹치거나 규격에 맞지 않아 뺀 MCP 툴: ${skipped.join(', ')}`);
     } else if (mcpTools.status === 'rejected') {

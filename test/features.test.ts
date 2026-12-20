@@ -38,7 +38,7 @@ describe('할 수 있는 일(allowedTools)과 툴 끄기(disabledTools)', () => 
 
   it('내장 하네스는 끌 수 있는 툴을 언급하지 않는다(끄면 모델이 그 기능을 모르도록)', () => {
     const body = BASE_HARNESS.replace(/^\/\/.*$/gm, '');
-    for (const name of ['get_problems', 'todo_write', 'delete_file', 'rename_file', 'load_skill']) {
+    for (const name of ['get_problems', 'todo_write', 'delete_file', 'rename_file', 'load_skill', 'run_task']) {
       assert.ok(!body.includes(name), `${name}이(가) 하네스에 있음`);
     }
   });

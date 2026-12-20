@@ -87,6 +87,13 @@ test('패널은 호스트 메시지(수정 카드·실행 기록·변경 세트 
     { type: 'toolEnd', id: 't1', result: '고쳤습니다', isError: false, diff },
     { type: 'checkout', id: 'c1', paths: ['src/b.ts'], retry: false, watching: false },
     { type: 'checkoutResolved', id: 'c1', answer: 'continue' },
+    { type: 'toolStart', id: 't2', name: 'run_task', args: '{"name":"test"}' },
+    { type: 'runConfirm', id: 'run-1', title: '작업 test', command: 'mvn -q test', reason: '자동 모드라 실행마다 확인합니다.' },
+    { type: 'runConfirmResolved', id: 'run-1', answer: 'run' },
+    { type: 'runConfirm', id: 'run-2', title: '명령', command: 'ctest -R calc', cwd: 'build', reason: '모델이 쓴 명령' },
+    { type: 'runConfirm', id: 'run-4', title: '작업 test', command: 'mvn -q test', reason: '저장하지 않은 파일이 있습니다.', save: ['src/A.java', 7] },
+    { type: 'runConfirmResolved', id: 'run-4', answer: 'run' },
+    { type: 'toolEnd', id: 't2', result: '{"status":"passed"}', isError: false },
     { type: 'changes', items: [{ rel: 'src/a.ts', status: 'applied', isNew: false, kind: 'edit', saved: false }, { rel: 'old.ts', status: 'pending', isNew: false, kind: 'rename', to: 'new.ts' }] },
     { type: 'assistantEnd', usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } },
     { type: 'todos', items: [{ text: '하나', status: 'done' }] },
@@ -98,7 +105,13 @@ test('패널은 호스트 메시지(수정 카드·실행 기록·변경 세트 
     { type: 'runEvent', id: 'S1', event: { k: 'turn', turn: 1, t: 0, text: '질문', sent: '질문' } },
     { type: 'runLogRequest', id: 'S1', n: 1, messages: [{ role: 'user', content: '질문' }], fresh: [true], tools: [] },
     { type: 'sessionList', items: [{ id: 'S1', title: '제목', updatedAt: 0, turns: 1 }], current: 'S1', enabled: true, keep: { maxCount: 50, maxDays: 30 } },
-    { type: 'sessionOpened', id: 'S1', title: '제목', transcript: [{ type: 'user', text: '다시', turn: 0 }], past: true },
+    {
+      type: 'sessionOpened',
+      id: 'S1',
+      title: '제목',
+      transcript: [{ type: 'user', text: '다시', turn: 0 }, { type: 'runConfirm', id: 'run-3', title: '작업 test', command: 'mvn test', reason: '' }],
+      past: true,
+    },
     { type: 'cleared' },
   ];
   for (const m of messages) receive(m);

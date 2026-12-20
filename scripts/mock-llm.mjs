@@ -395,7 +395,7 @@ const server = http.createServer((req, res) => {
         console.log(`[mock] ${req.method} ${req.url} → ${UPSTREAM}`);
         return await proxy(req, res, body);
       }
-      if (req.method === 'GET' && req.url === '/v1/models') return json(200, { object: 'list', data: [{ id: MODEL, object: 'model' }] });
+      if (req.method === 'GET' && req.url === '/v1/models') return json(200, { object: 'list', data: [{ id: MODEL, object: 'model', context_length: 131072 }] });
       if (req.method === 'POST' && req.url === '/v1/chat/completions') {
         const { messages = [], tools = [] } = JSON.parse(body || '{}');
         console.log(`[mock] 요청: 메시지 ${messages.length}개, 툴 ${tools.length}개, 마지막 역할 ${messages.at(-1)?.role}`);

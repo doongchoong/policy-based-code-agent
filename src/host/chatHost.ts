@@ -10,6 +10,7 @@ import { FileAttach } from './chat/fileAttach';
 import { PanelPort, type PanelMsg, type PanelSink } from './chat/panelPort';
 import { PanelSettings } from './chat/panelSettings';
 import { RewindFlow } from './chat/rewindFlow';
+import { RunConfirmView } from './chat/runConfirmView';
 import { RunLogView } from './chat/runLogView';
 import { SessionFactory } from './chat/sessionFactory';
 import { ChatState, newConversation, type ChatFeature, type Conversation } from './chat/state';
@@ -34,6 +35,7 @@ export class ChatHost implements Disposable {
   private readonly chip: ContextChip;
   private readonly changesView: ChangesView;
   private readonly checkout: CheckoutView;
+  private readonly runConfirm: RunConfirmView;
   private readonly usage: UsageView;
   private readonly conversations: Conversations;
   private readonly runLog: RunLogView;
@@ -45,6 +47,8 @@ export class ChatHost implements Disposable {
 
   /** 체크아웃 요청과 패널로 보내는 메시지를 알린다(통합 테스트용). */
   readonly onDidRequestCheckout: Event<{ id: string; paths: string[] }>;
+  /** 실행 확인 요청(통합 테스트용) */
+  readonly onDidRequestRun: Event<{ id: string; title: string; command: string }>;
   readonly onDidPost: Event<PanelMsg>;
 
   constructor(
@@ -64,6 +68,8 @@ export class ChatHost implements Disposable {
     const guardFor = (folder: Folder) => this.chip.guardFor(folder);
     this.changesView = new ChangesView(port, changes, ide.workbench, mode);
     this.checkout = new CheckoutView(port, ide.workbench, () => state.session?.config.checkoutTimeoutSec ?? 600);
+    // 실행 확인도 개발자의 답을 기다리는 일이라 체크아웃과 같은 시간만큼 기다린다.
+    this.runConfirm = new RunConfirmView(port, ide.workbench, () => state.session?.config.checkoutTimeoutSec ?? 600);
     this.usage = new UsageView(port, state);
     this.conversations = new Conversations(port, log, config, state, changes, ide.storageDir, (c) => this.switchTo(c));
     this.runLog = new RunLogView(port, log, state, (id) => this.conversations.store?.readLog(id) ?? []);
@@ -75,6 +81,7 @@ export class ChatHost implements Disposable {
       state,
       changes,
       checkout: this.checkout.prompter,
+      runConfirm: this.runConfirm.prompter,
       editMode: this.editMode,
       usage: this.usage,
     });
@@ -98,6 +105,7 @@ export class ChatHost implements Disposable {
     const features: ChatFeature[] = [
       this.turns,
       this.checkout,
+      this.runConfirm,
       this.changesView,
       this.editMode,
       this.settings,
@@ -111,10 +119,12 @@ export class ChatHost implements Disposable {
     for (const f of features) f.register(this.router);
 
     this.onDidRequestCheckout = this.checkout.onDidRequest;
+    this.onDidRequestRun = this.runConfirm.onDidRequest;
     this.onDidPost = port.onDidPost;
     this.subscriptions = [
       this.changesView.watch(),
       this.checkout,
+      this.runConfirm,
       port,
       this.chip.watch(),
       ide.settings.onDidChange((keys) => {
@@ -159,6 +169,10 @@ export class ChatHost implements Disposable {
 
   answerCheckout(id: string, answer: 'continue' | 'suggest'): void {
     this.checkout.answer(id, answer);
+  }
+
+  answerRun(id: string, answer: 'run' | 'skip'): void {
+    this.runConfirm.answer(id, answer);
   }
 
   /** 답변 중이면 멈추고 그 질문이 끝나(저장까지) 기다린 뒤 새 대화로 바꾼다. 답변 중이 아니면 바로 바꾼다. */

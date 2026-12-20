@@ -109,6 +109,7 @@ void post(String json) {
 | `deleteSession` | `id` | 대화 삭제(되돌릴 수 없음, 화면이 줄 안에서 한 번 더 확인). 지금 대화면 멈추고 새 대화로 바꿈. 끝나면 `sessionList` |
 | `diagnose` | | 연결 확인 후 `diag` 보냄 |
 | `checkout` | `id`, `answer: 'continue' \| 'suggest'` | 체크아웃 카드 응답 |
+| `runConfirm` | `id`, `answer: 'run' \| 'skip'` | 실행 확인 카드 응답. 이미 끝난 요청(시간 초과·멈춤)의 `id`면 무시 |
 | `open` | `rel` | 변경 세트 파일 열기. 지운 파일은 지우기 전 내용(읽기 전용), 옮긴 파일은 새 경로를 엶 |
 | `diff` | `rel` | 변경 세트 비교 열기. 변경 세트에 없으면 `notice`로 알림 |
 | `apply` / `discard` | `rel` | 변경 세트 적용 / 버리기 |
@@ -132,7 +133,7 @@ void post(String json) {
 | `busy` | `busy` | 보내기 ↔ 중단 버튼, 끝나면 응답 아래에 복사·시간·토큰 |
 | `session` | `id`, `title` | 머리줄 대화 제목(빈 값이면 "새 대화"). 이 메시지를 받아야 제목 버튼(대화 목록)이 나타남 |
 | `sessionList` | `items: {id, title, updatedAt, turns}[]`, `current`, `enabled`, `keep?: {maxCount, maxDays}` | 대화 목록(최근 순, 오늘·어제·지난 7일·이전으로 묶음). `enabled`가 `false`면 저장이 꺼졌다고 알림 |
-| `sessionOpened` | `id`, `title`, `transcript: 메시지[]`, `past` | 화면을 비우고 `transcript`의 메시지를 차례로 다시 처리해 그대로 그림. `past`면 답하지 않은 체크아웃 카드를 끝난 것으로 표시 |
+| `sessionOpened` | `id`, `title`, `transcript: 메시지[]`, `past` | 화면을 비우고 `transcript`의 메시지를 차례로 다시 처리해 그대로 그림. `past`면 답하지 않은 체크아웃·실행 확인 카드를 끝난 것으로 표시 |
 | `turnEnd` | `ms` | 응답 마무리(복사·걸린 시간·토큰). 다시 그릴 때도 걸린 시간이 그대로 나오도록 호스트가 잰 값 |
 | `user` | `text`, `turn?`, `context?: {path, line, endLine?, selected}`, `attachments?: (string \| {path, from, to})[]` | 사용자 말풍선, 새 응답 묶음 시작. `context`·`attachments`가 있으면 말풍선 아래에 함께 보낸 파일(누르면 열기). `turn`(대화 기록에서 몇 번째 질문인지, 0부터)이 있으면 마우스를 올릴 때 되돌리기 버튼 |
 | `restoreInput` | `text` | 입력창에 글을 넣고 포커스(되돌린 질문을 고쳐 다시 보내게) |
@@ -147,6 +148,8 @@ void post(String json) {
 | `toolStart` | `id`, `name`, `args`(JSON 문자열) | 단계 줄 추가(도는 표시) |
 | `toolEnd` | `id`, `result`, `isError`, `diff?` | 단계 줄 ✓ / ✗, 펼치면 입력·결과. `diff`가 있으면 단계 줄에 +N −M, 아래에 수정 내용 카드. `diff.deleted`면 지워질 내용과 "삭제 제안" 표시 |
 | `checkout` | `id`, `paths`, `retry`, `watching?` | 체크아웃 카드. `watching`이면(자동 모드) 체크아웃을 알아채고 스스로 이어 간다고 안내 |
+| `runConfirm` | `id`, `title`, `command`, `cwd?`, `reason`, `save?: string[]` | 실행 확인 카드(아래 "실행 권한"). `title`은 "작업 test"·"명령"·MCP 툴 이름, `command`는 돌릴 명령(MCP 툴이면 인자 JSON), `reason`은 묻는 까닭. 버튼은 실행·건너뛰기. `save`가 있으면 모델이 고치고 저장하지 않은 파일 목록을 보이고(누르면 `diff`), 버튼은 저장하고 실행·건너뛰기 |
+| `runConfirmResolved` | `id`, `answer: 'run' \| 'skip' \| 'timeout'` | 실행 확인 카드의 버튼을 결과 줄로 바꿈. `timeout`은 답이 없어 돌리지 않은 경우. 개발자가 답변을 멈추면 `skip` |
 | `checkoutResolved` | `id`, `answer: 'continue' \| 'suggest' \| 'timeout' \| 'detected'` | 카드 버튼을 결과 줄로 바꿈. `detected`는 자동 모드가 체크아웃을 알아채고 이어 간 경우(기다리는 중에 자동으로 바꾼 경우도). 기다리는 중에 '제안만'으로 바꾸면 `suggest` |
 | `notice` | `text` | 회색 알림 줄 |
 | `error` | `text`, `action?: 'setToken' \| 'openSettings' \| 'newChat'`, `label?`, `query?` | 오류 상자(+버튼). `label`이 있으면 버튼 글(없으면 action마다 기본 글). `query`는 열 설정 이름(예: `codeAgent.llmUrl`). 버튼을 누르면 그대로 돌려줌. `newChat`은 서버가 권한 밖 요청이라고 막았을 때 |
@@ -185,6 +188,16 @@ void post(String json) {
 - VS Code: `languages.getDiagnostics()`. 고친 직후에는 언어 서버가 분석 중일 수 있어, 진단이 0.5초 동안 바뀌지 않을 때까지(최대 3초) 기다립니다. 힌트(흐린 표시)는 넣지 않습니다.
 - 이클립스: 사이드카가 `problems/list`로 묻고, 이클립스는 워크스페이스의 `IMarker.PROBLEM` 마커(`SEVERITY`·`LINE_NUMBER`·`MESSAGE`)로 채웁니다. 기다리기(`problems/settle`)는 0.5초 쉰 뒤 자동 빌드가 끝날 때까지(최대 3초)입니다.
 - 워크스페이스 밖·막힌 경로의 문제는 경로도 넣지 않습니다.
+
+### 실행 권한 (`run_task`)
+
+원격 설정의 `exec`가 켤 때만 생기는 툴입니다(규칙은 [서버 규격 12장](server-spec.md#12-실행-권한)).
+
+- 판단은 코어 `src/core/policy/exec.ts`(값 검사, 묻는 때, 명령 나누기, 허용 목록), 결과 글은 `src/core/runOutput.ts`(출력 정리, JUnit XML 요약, 자르기)가 맡습니다.
+- 프로세스는 호스트 `src/host/exec.ts`가 띄웁니다. VS Code 확장 호스트와 이클립스 사이드카가 둘 다 Node라 같은 코드가 돕니다. POSIX는 프로세스 그룹으로, 윈도는 `taskkill /T`로 자식 프로세스까지 끕니다.
+- 툴은 `src/host/runTask.ts`가 만들고, 묻는 일은 `RunConfirmPrompter`(`src/host/runConfirm.ts`)가 패널의 `runConfirm` 카드와 IDE 알림(`workbench.ask`)으로 합니다. 먼저 누른 쪽을 따릅니다.
+- `readOnlyHint`가 `true`가 아닌 MCP 툴도 `withRunConfirm`으로 같은 확인을 거칩니다.
+- 모델이 고치고 저장하지 않은 파일이 있으면 `runConfirm`에 `save`를 실어 묻고, '저장하고 실행'이면 `ChangeSet.saveApplied`로 그 파일들을 저장한 뒤 돌립니다.
 
 ### 삭제·이름 바꾸기 (`delete_file`, `rename_file`)
 

@@ -196,10 +196,10 @@ export async function run(): Promise<void> {
         'explore',
       ],
     );
-    // 서버 규격 문서의 툴 이름 표가 확장이 실제로 보내는 툴과 같아야 한다(load_skill은 스킬 API가 있을 때만).
+    // 서버 규격 문서의 툴 이름 표가 확장이 실제로 보내는 툴과 같아야 한다(load_skill은 스킬 API, run_task는 실행 권한이 있을 때만).
     assert.deepEqual(
       serverSpecToolNames(path.join(__dirname, '../..'))
-        .filter((n) => n !== 'load_skill')
+        .filter((n) => n !== 'load_skill' && n !== 'run_task')
         .sort(),
       requests[0].tools.map((t: Json) => t.function.name).sort(),
     );
@@ -1679,6 +1679,74 @@ export async function run(): Promise<void> {
     const notice = posted.find((m) => m.type === 'notice')?.text ?? '';
     assert.match(notice, /되돌린 파일 3개/);
     assert.doesNotMatch(notice, /되돌리지 않은 파일/);
+  });
+
+  await test('실행 권한: 원격 설정이 켠 작업만 돌리고, 도구가 없는 작업은 빼며, 자동 모드면 묻고, 저장하지 않은 수정은 \'저장하고 실행\'으로 묻는다', async () => {
+    fs.writeFileSync(p('run-a.txt'), 'run\n');
+    // 앞 시험들이 저장하지 않고 남긴 수정이 있으면 run_task가 '저장하고 실행'으로 묻는다(그것도 규칙이다). 여기서는 비우고 시작한다.
+    api.changes.clear();
+    configExtra = {
+      exec: {
+        level: 'tasks',
+        tasks: [
+          { name: 'hello', description: '인사를 찍습니다', command: 'echo run-ok' },
+          { name: 'nope', description: '없는 도구', command: 'no-such-tool-xyz', requires: ['no-such-tool-xyz'] },
+        ],
+      },
+    };
+    const answers: Array<'run' | 'skip'> = [];
+    const sub = api.provider.onDidRequestRun((e) => setTimeout(() => api.provider.answerRun(e.id, answers.shift() ?? 'skip'), 100));
+    try {
+      // 검토 모드: 개발자가 저장한 코드로 도니 묻지 않는다.
+      await api.provider.newChat();
+      queue.push({ calls: [['run_task', { name: 'hello' }]] }, { text: '끝' });
+      await send('돌려줘');
+      const tool = requests.at(-2).tools.find((t: Json) => t.function.name === 'run_task');
+      assert.ok(tool, 'run_task를 툴 목록에 넣어야 함');
+      assert.deepEqual(tool.function.parameters.properties.name.enum, ['hello'], '도구가 없는 작업은 빼야 함');
+      assert.ok(posted.some((m) => m.type === 'notice' && /no-such-tool-xyz/.test(m.text)), '도구가 없다고 개발자에게 알림');
+      assert.ok(!posted.some((m) => m.type === 'runConfirm'), '검토 모드는 묻지 않음');
+      assert.match(toolResults()[0], /^\{"status":"passed","task":"hello","exit_code":0/);
+      assert.match(toolResults()[0], /run-ok/);
+
+      // 모델이 고치고 저장하지 않았으면 검토 모드라도 '저장하고 실행'으로 묻고, 누르면 그 파일을 저장하고 돈다.
+      answers.push('run');
+      queue.push(
+        { calls: [['edit_file', { path: 'run-a.txt', old_string: 'run', new_string: 'RUN' }], ['run_task', { name: 'hello' }]] },
+        { text: '끝' },
+      );
+      await send('고치고 돌려줘');
+      const saveAsk = posted.filter((m) => m.type === 'runConfirm');
+      assert.deepEqual(saveAsk.map((m) => m.save), [['run-a.txt']], JSON.stringify(toolResults()));
+      assert.match(toolResults()[1], /run-ok/);
+      assert.equal(fs.readFileSync(p('run-a.txt'), 'utf8'), 'RUN\n', '디스크에 저장됨');
+      assert.ok(!(await vscode.workspace.openTextDocument(p('run-a.txt'))).isDirty, '편집기도 저장된 상태');
+
+      // 자동 모드: 매번 묻는다. 건너뛰면 돌리지 않고, 실행을 누르면 돈다.
+      await settingsG.update('editMode', 'auto', vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 300));
+      answers.push('skip', 'run');
+      queue.push({ calls: [['run_task', { name: 'hello' }]] }, { calls: [['run_task', { name: 'hello' }]] }, { text: '끝' });
+      await send('자동으로 돌려줘');
+      const asked = posted.filter((m) => m.type === 'runConfirm');
+      assert.equal(asked.length, 2, JSON.stringify({ results: toolResults(), mode: posted.filter((m) => m.type === 'editMode').at(-1) }));
+      assert.deepEqual([asked[0].title, asked[0].command], ['작업 hello', 'echo run-ok']);
+      assert.deepEqual(
+        posted.filter((m) => m.type === 'runConfirmResolved').map((m) => m.answer),
+        ['skip', 'run'],
+      );
+      const [skipped, ran] = toolResults();
+      assert.match(skipped, /"status":"not_run","reason":"declined"/);
+      assert.match(ran, /run-ok/);
+      // 실행 확인 카드는 대화 기록에 남아 다시 열어도 보인다.
+      assert.ok(api.provider.convo.transcript.items.some((m: Json) => m.type === 'runConfirmResolved'));
+    } finally {
+      sub.dispose();
+      configExtra = {};
+      await settingsG.update('editMode', undefined, vscode.ConfigurationTarget.Global);
+      await new Promise((r) => setTimeout(r, 300));
+      await api.provider.newChat();
+    }
   });
 
   await test('호스트가 처리하는 패널 메시지는 규격 문서의 "화면 → 호스트" 표와 같다', async () => {

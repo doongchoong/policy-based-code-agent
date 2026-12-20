@@ -1,4 +1,5 @@
 // 서버 규격 문서(docs/server-spec.md)와 원격 설정 스키마(docs/remote-config.schema.json)가 코드와 같은지 본다.
+// 요청·응답의 모양(docs/server-api.md)은 serverApi.test.ts가 본다.
 // 문서의 표·예시·스키마를 실제 resolveConfig에 넣어, 문서가 말한 대로 받아들이고 버리는지 확인한다.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -6,11 +7,9 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { LlmError } from '../src/core/llm';
-import { MCP_META_VERSION_KEY, MCP_PROTOCOL_VERSION } from '../src/core/mcp';
 import { EDIT_MODES } from '../src/core/policy/edit';
 import { REMOTE_CONFIG_KEYS, resolveConfig, SETTING_DEFAULTS, type AgentConfig } from '../src/core/settings';
-import { remoteConfigExamples, remoteConfigTableKeys, serverSpecText } from './protocolDoc';
+import { remoteConfigExamples, remoteConfigTableKeys } from './protocolDoc';
 
 const root = path.join(__dirname, '..', '..');
 
@@ -22,6 +21,8 @@ interface Schema {
   minimum?: number;
   exclusiveMinimum?: number;
   uniqueItems?: boolean;
+  pattern?: string;
+  required?: string[];
   properties?: Record<string, Schema>;
 }
 
@@ -35,7 +36,8 @@ function schemaErrors(s: Schema, v: unknown, at = '$'): string[] {
     case 'object': {
       if (!v || typeof v !== 'object' || Array.isArray(v)) return [`${at}: 객체가 아님`];
       const o = v as Record<string, unknown>;
-      return Object.entries(s.properties ?? {}).flatMap(([k, sub]) => (k in o ? schemaErrors(sub, o[k], `${at}.${k}`) : []));
+      const missing = (s.required ?? []).filter((k) => !(k in o)).map((k) => `${at}.${k}: 빠짐`);
+      return [...missing, ...Object.entries(s.properties ?? {}).flatMap(([k, sub]) => (k in o ? schemaErrors(sub, o[k], `${at}.${k}`) : []))];
     }
     case 'array': {
       if (!Array.isArray(v)) return [`${at}: 목록이 아님`];
@@ -45,6 +47,7 @@ function schemaErrors(s: Schema, v: unknown, at = '$'): string[] {
     }
     case 'string':
       if (typeof v !== 'string') return [`${at}: 글이 아님`];
+      if (s.pattern && !new RegExp(s.pattern).test(v)) return [`${at}: ${s.pattern}에 맞지 않음`];
       return s.minLength && v.length < s.minLength ? [`${at}: ${s.minLength}자보다 짧음`] : [];
     case 'number':
     case 'integer':
@@ -76,6 +79,16 @@ function effectOf(key: string, c: AgentConfig): unknown {
 /** 받아들인 값이 반영됐는지. disabledTools는 로컬 목록과 합치므로 들어 있기만 하면 된다. */
 function assertApplied(key: string, value: unknown, c: AgentConfig, where: string): void {
   const got = effectOf(key, c);
+  if (key === 'exec') {
+    // 빠진 하위 키는 기본값으로 채우므로, 준 값만 견준다.
+    const v = value as { level: string; tasks?: Array<{ name: string; command: string }>; allow?: string[]; timeoutSec?: number; confirm?: string };
+    assert.equal(c.exec.level, v.level, `${where}: exec.level`);
+    assert.deepEqual(c.exec.tasks.map((t) => [t.name, t.command]), (v.tasks ?? []).map((t) => [t.name, t.command.trim()]), `${where}: exec.tasks`);
+    assert.deepEqual(c.exec.allow, v.allow ?? [], `${where}: exec.allow`);
+    if (v.timeoutSec) assert.equal(c.exec.timeoutSec, v.timeoutSec, `${where}: exec.timeoutSec`);
+    assert.equal(c.exec.confirm, v.confirm, `${where}: exec.confirm`);
+    return;
+  }
   if (key === 'disabledTools') {
     for (const name of value as string[]) assert.ok((got as string[]).includes(name), `${where}: disabledTools에 ${name}이 없음`);
     return;
@@ -86,6 +99,27 @@ function assertApplied(key: string, value: unknown, c: AgentConfig, where: strin
 
 /** 스키마 한 칸에서 "맞는 값"과 "틀린 값"을 만든다. 틀린 값을 받으면 확장은 대화를 시작하지 않아야 한다. */
 function samplesFor(key: string, s: Schema): { valid: unknown[]; invalid: unknown[] } {
+  if (key === 'exec') {
+    const task = { name: 'test', description: '단위 테스트', command: 'mvn -q test', requires: ['mvn'], timeoutSec: 300 };
+    return {
+      valid: [{ level: 'off' }, { level: 'tasks', tasks: [task] }, { level: 'command', allow: ['make', 'ctest'], timeoutSec: 120, confirm: 'always' }],
+      invalid: [
+        'tasks',
+        null,
+        [],
+        {},
+        { level: 'shell' },
+        { level: 'tasks', tasks: 'test' },
+        { level: 'tasks', tasks: [{ name: 'test' }] },
+        { level: 'tasks', tasks: [{ ...task, name: 'run tests' }] },
+        { level: 'tasks', tasks: [{ ...task, requires: ['mvn', ''] }] },
+        { level: 'tasks', tasks: [{ ...task, timeoutSec: 0 }] },
+        { level: 'command', allow: ['make', 3] },
+        { level: 'command', timeoutSec: -1 },
+        { level: 'tasks', confirm: 'never' },
+      ],
+    };
+  }
   if (s.enum) return { valid: [...s.enum], invalid: ['readonly', 1, null] };
   switch (s.type) {
     case 'array':
@@ -161,20 +195,5 @@ describe('서버 규격 문서와 원격 설정 스키마', () => {
     const withPaths = remoteConfigExamples(root).filter((ex) => 'blockedPaths' in (ex as object)) as Array<{ blockedPaths: string[] }>;
     assert.ok(withPaths.length > 0);
     for (const ex of withPaths) for (const p of SETTING_DEFAULTS.blockedPaths) assert.ok(ex.blockedPaths.includes(p), `기본 경로 ${p}가 빠짐`);
-  });
-
-  it('프록시의 403 예시를 확장이 정책 차단으로 읽는다', () => {
-    const block = serverSpecText(root).match(/```json\n(\{ "error": \{ "type": "policy"[^\n]*)\n```/)?.[1];
-    assert.ok(block, '문서에 403 policy 예시가 없음');
-    const body = JSON.parse(block) as { error: { message: string } };
-    const e = new LlmError('막힘', 403, body);
-    assert.equal(e.type, 'policy');
-    assert.equal(e.serverMessage, body.error.message);
-  });
-
-  it('문서의 MCP 버전과 _meta 키가 코드와 같다', () => {
-    const doc = serverSpecText(root);
-    assert.ok(doc.includes(`MCP-Protocol-Version: ${MCP_PROTOCOL_VERSION}`));
-    assert.ok(doc.includes(`"${MCP_META_VERSION_KEY}": "${MCP_PROTOCOL_VERSION}"`));
   });
 });

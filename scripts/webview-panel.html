@@ -219,6 +219,17 @@
       { type: 'toolEnd', id: 't6', isError: false, wait: w(400), result: '편집했습니다: src/main/resources/mapper/OrderMapper.xml', diff: DIFFS.xml },
       { type: 'toolStart', id: 't7', name: 'write_file', args: '{"path":"docs/cancel-flow.md","content":"..."}', wait: w(200) },
       { type: 'toolEnd', id: 't7', isError: false, wait: w(400), result: '새 파일을 만들었습니다: docs/cancel-flow.md', diff: DIFFS.doc },
+      // 실행 권한이 켜져 있으면(정책이 매번 확인) 테스트를 돌리기 전에 묻는다.
+      { type: 'toolStart', id: 't8', name: 'run_task', args: '{"name":"test"}', wait: w(200) },
+      { type: 'runConfirm', id: 'r1', title: '작업 test', command: 'mvn -q test', reason: '모델이 고치고 저장하지 않은 파일이 있습니다. 디스크의 파일로 돌기 때문에 저장해야 들어갑니다. 수정을 확인하세요.', save: ['src/order/OrderService.java', 'docs/cancel-flow.md'], wait: w(300) },
+      ...(live ? [] : [{ type: 'runConfirmResolved', id: 'r1', answer: 'run' }]),
+      {
+        type: 'toolEnd',
+        id: 't8',
+        isError: false,
+        wait: w(600),
+        result: '{"status":"failed","task":"test","exit_code":1,"ms":8421}\n테스트 12개: 실패 1, 오류 0, 건너뜀 0 (JUnit 결과 파일 3개)\n실패한 테스트:\n- com.x.order.OrderServiceTest.cancelClosedOrder: expected ORD-409',
+      },
       { ...CHANGES },
       { type: 'notice', text: '요청 한도를 넘었습니다(429). 3초 기다렸다가 다시 시도합니다.', wait: w(300) },
       { type: 'phase', text: '모델 응답 기다리는 중…' },
@@ -358,6 +369,9 @@
         break;
       case 'listSessions':
         sendList();
+        break;
+      case 'runConfirm':
+        if (m.answer === 'run' || m.answer === 'skip') deliver({ type: 'runConfirmResolved', id: m.id, answer: m.answer });
         break;
       case 'openSession': {
         const x = saved.find((s) => s.id === m.id);

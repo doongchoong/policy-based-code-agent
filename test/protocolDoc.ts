@@ -1,4 +1,4 @@
-// 규격 문서(docs/webview-protocol.md, docs/server-spec.md)를 읽는 시험 도우미. 단위·통합 시험이 같이 쓴다.
+// 규격 문서(docs/webview-protocol.md, docs/server-spec.md, docs/server-api.md)를 읽는 시험 도우미. 단위·통합 시험이 같이 쓴다.
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -46,12 +46,45 @@ export function serverSpecToolNames(root: string): string[] {
   return firstColumnNames(sectionOf(serverSpecText(root), '## 9. 툴 이름'));
 }
 
-/** 5장 "응답 키" 표의 키 */
+/** 6장 "응답 키" 표의 키 */
 export function remoteConfigTableKeys(root: string): string[] {
   return firstColumnNames(sectionOf(serverSpecText(root), '### 응답 키'));
 }
 
-/** `<!-- 원격 설정 예시 -->` 바로 뒤의 json 블록들 */
+/** `<!-- 원격 설정 예시 -->` 바로 뒤의 json 블록들(서버 규격과 API 명세 두 문서) */
 export function remoteConfigExamples(root: string): unknown[] {
-  return [...serverSpecText(root).matchAll(/<!-- 원격 설정 예시 -->\n```json\n([\s\S]*?)\n```/g)].map((m) => JSON.parse(m[1]));
+  return [serverSpecText(root), serverApiText(root)].flatMap((doc) => markedBlocks(doc, '원격 설정 예시').map((b) => JSON.parse(b)));
+}
+
+// ---------- 서버 API 명세(docs/server-api.md) ----------
+
+/** 서버 API 명세 전체 */
+export function serverApiText(root: string): string {
+  return fs.readFileSync(path.join(root, 'docs/server-api.md'), 'utf8');
+}
+
+/** `<!-- 표시 -->` 바로 뒤의 코드 블록 본문들(언어 이름은 무엇이든, 목록 안에서 들여 써도 됨) */
+export function markedBlocks(doc: string, mark: string): string[] {
+  const esc = mark.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const fence = '```';
+  return [...doc.matchAll(new RegExp(`<!-- ${esc} -->\\n[ ]*${fence}[a-z]*\\n([\\s\\S]*?)\\n[ ]*${fence}`, 'g'))].map((m) => m[1]);
+}
+
+/** `<!-- 원격 설정 형식 표 -->` 뒤 표: 형식 칸 → 그 줄의 `키`들 */
+export function remoteConfigFormatTable(root: string): Array<{ format: string; keys: string[] }> {
+  const doc = serverApiText(root);
+  const start = doc.indexOf('<!-- 원격 설정 형식 표 -->');
+  if (start < 0) throw new Error('API 명세에 원격 설정 형식 표가 없음');
+  const out: Array<{ format: string; keys: string[] }> = [];
+  for (const line of doc.slice(start).split('\n').slice(1)) {
+    const t = line.trim();
+    if (!t.startsWith('|')) {
+      if (out.length) break;
+      continue;
+    }
+    const cells = t.split('|').slice(1, -1).map((c) => c.trim());
+    if (cells.length !== 2 || cells[0] === '형식' || /^-+$/.test(cells[0])) continue;
+    out.push({ format: cells[0], keys: [...cells[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]) });
+  }
+  return out;
 }
