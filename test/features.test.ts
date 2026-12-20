@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { Agent, pickTools, toolAllowed } from '../src/core/agent';
 import { formatEditorContext } from '../src/core/editorContext';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { BASE_HARNESS } from '../src/core/harness';
+import { SUBAGENT_HARNESS } from '../src/core/subagent';
 import {
   attachForPanel,
   attachKey,
@@ -40,6 +43,22 @@ describe('할 수 있는 일(allowedTools)과 툴 끄기(disabledTools)', () => 
     const body = BASE_HARNESS.replace(/^\/\/.*$/gm, '');
     for (const name of ['get_problems', 'todo_write', 'delete_file', 'rename_file', 'load_skill', 'run_task']) {
       assert.ok(!body.includes(name), `${name}이(가) 하네스에 있음`);
+    }
+  });
+
+  it('두 IDE가 같이 쓰는 프롬프트와 패널 문구는 특정 IDE 이름을 말하지 않는다', () => {
+    // 코드 이름(vscode-dark, --vscode-*)은 화면에 안 보이므로 대소문자를 가려 문구만 찾는다.
+    const ide = /VS ?Code|이클립스|Eclipse/;
+    assert.doesNotMatch(BASE_HARNESS, ide);
+    assert.doesNotMatch(SUBAGENT_HARNESS, ide);
+    const media = join(__dirname, '..', '..', 'media');
+    for (const f of readdirSync(media).filter((n) => n.endsWith('.js'))) {
+      readFileSync(join(media, f), 'utf8')
+        .split('\n')
+        .forEach((line, i) => {
+          if (/^\s*(\/\/|\/?\*)/.test(line)) return; // 주석 줄
+          assert.doesNotMatch(line.replace(/\s\/\/.*$/, ''), ide, `media/${f}:${i + 1}`);
+        });
     }
   });
 });

@@ -4,7 +4,7 @@
 import { COMPRESSED_HISTORY_NOTE, COMPRESSION_RULES } from './compress';
 import { skillsSection, type SkillInfo } from './skills';
 
-export const BASE_HARNESS = `당신은 개발자를 돕는 코드 에이전트입니다. VS Code 워크스페이스의 코드를 찾아보고 고칩니다.
+export const BASE_HARNESS = `당신은 개발자를 돕는 코드 에이전트입니다. 워크스페이스의 코드를 찾아보고 고칩니다.
 
 규칙
 - 이 환경의 파일은 체크아웃 전에는 읽기 전용이다. 여러 파일을 수정해야 하면 먼저 수정할 파일 목록을 제시하라. 목록은 plan_edits 툴로 제시한다.
