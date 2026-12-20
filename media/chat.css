@@ -2224,6 +2224,47 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   min-width: 0;
 }
 
+.ca-diff-fold {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: -4px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ca-muted);
+  cursor: pointer;
+}
+
+.ca-diff-fold:hover {
+  color: var(--ca-fg);
+  background: var(--ca-hover);
+}
+
+.ca-diff-fold .ca-icon {
+  width: 12px;
+  height: 12px;
+  transform: rotate(90deg);
+  transition: transform 0.12s;
+}
+
+/* 접으면 머리줄만 남긴다(코드·'N줄 더 보기'·안내문을 숨김) */
+.ca-diff.ca-folded .ca-diff-fold .ca-icon {
+  transform: none;
+}
+
+.ca-diff.ca-folded .ca-diff-head {
+  border-bottom: none;
+}
+
+.ca-diff.ca-folded > :not(.ca-diff-head) {
+  display: none;
+}
+
 .ca-diff-file {
   display: inline-flex;
   align-items: center;

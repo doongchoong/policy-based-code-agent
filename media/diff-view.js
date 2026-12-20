@@ -12,7 +12,7 @@
   function create(kit, HL) {
     const { el, button, host, appendPathLabel } = kit;
     // ───────────── 수정 내용(diff) ─────────────
-    // 화면에 처음 보여 줄 줄 수. 넘으면 'N줄 더 보기'로 접는다.
+    // 화면에 처음 보여 줄 줄 수. 넘으면 'N줄 더 보기'로 접는다. 카드 전체(코드 부분)는 머리줄의 화살표로 접는다.
     const DIFF_SHOW = 12;
     const DIFF_COLLAPSE_OVER = 18;
 
@@ -35,10 +35,20 @@
       const card = el('div', `ca-diff${d.pending ? ' ca-diff-pending' : ''}`);
       const head = el('div', 'ca-diff-head');
       const firstChange = d.hunks.flatMap((h) => h.lines).find((l) => l.k !== ' ');
+      // 코드 부분만 접는다. 머리줄(파일 이름·+N −M·표시·비교)은 남아 접은 카드끼리 파일 목록처럼 보인다.
+      const fold = button('ca-diff-fold', undefined, 'chevron', '코드 접기');
+      fold.setAttribute('aria-expanded', 'true');
+      fold.addEventListener('click', () => {
+        const folded = card.classList.toggle('ca-folded');
+        const label = folded ? '코드 펼치기' : '코드 접기';
+        fold.setAttribute('aria-expanded', String(!folded));
+        fold.title = label;
+        fold.setAttribute('aria-label', label);
+      });
       const file = button('ca-diff-file', undefined, d.deleted ? 'trash' : 'file', `${d.path} 열기`);
       appendPathLabel(file, d.path, undefined, 'ca-diff-name', 'ca-diff-dir');
       file.addEventListener('click', () => host.post({ type: 'openFile', path: d.path, line: firstChange?.b ?? firstChange?.a }));
-      head.append(file, diffStat(d, 'ca-diff-stat'));
+      head.append(fold, file, diffStat(d, 'ca-diff-stat'));
       if (d.isNew) head.append(el('span', 'ca-badge', '새 파일'));
       if (d.saved) {
         const b = el('span', 'ca-badge ca-badge-ok', '저장함');
