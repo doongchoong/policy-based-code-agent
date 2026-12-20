@@ -21,6 +21,7 @@ import org.eclipse.core.runtime.jobs.Job;
 import org.eclipse.jface.dialogs.MessageDialog;
 import org.eclipse.jface.text.BadLocationException;
 import org.eclipse.jface.text.IDocument;
+import org.eclipse.swt.SWT;
 import org.eclipse.swt.dnd.Clipboard;
 import org.eclipse.swt.dnd.TextTransfer;
 import org.eclipse.swt.dnd.Transfer;
@@ -110,15 +111,32 @@ final class Workbench {
     }
   }
 
-  /** 잠깐 떴다 사라지는 알림. 알림 창을 쓸 수 없는 이클립스(오래된 버전)면 로그에만 남긴다. */
+  private volatile boolean noPopup;
+
+  /**
+   * 잠깐 떴다 사라지는 알림. 알림 창을 쓸 수 없는 이클립스(4.22 전)면 닫기 버튼 하나인 작은 창으로 보인다.
+   * 알림은 모두 사용자가 무엇을 누른 직후에 뜨는 것이라 창으로 보여도 드물다. 작업을 막지 않게 모달로 띄우지 않는다.
+   */
   void message(Map<String, Object> p) {
     String text = String.valueOf(p.get("message"));
     boolean warn = "warn".equals(p.get("level"));
-    try {
-      Notifications.show(Ui.display(), warn ? TITLE + " · 확인 필요" : TITLE, text);
-    } catch (LinkageError e) {
-      log.accept(text);
+    String title = warn ? TITLE + " · 확인 필요" : TITLE;
+    if (!noPopup) {
+      try {
+        Notifications.show(Ui.display(), title, text);
+        return;
+      } catch (LinkageError e) {
+        noPopup = true;
+      }
     }
+    log.accept(text);
+    MessageDialog d = new MessageDialog(Ui.shell(), title, null, text, warn ? MessageDialog.WARNING : MessageDialog.INFORMATION, 0, "닫기") {
+      {
+        setShellStyle((getShellStyle() & ~SWT.APPLICATION_MODAL) | SWT.MODELESS);
+      }
+    };
+    d.setBlockOnOpen(false);
+    d.open();
   }
 
   /** 버튼 중 하나를 고르게 한다. 창을 닫으면 null */

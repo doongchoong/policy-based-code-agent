@@ -17,7 +17,6 @@ import org.eclipse.core.resources.ResourcesPlugin;
 import org.eclipse.core.runtime.Adapters;
 import org.eclipse.jface.text.BadLocationException;
 import org.eclipse.jface.text.IDocument;
-import org.eclipse.jface.text.IMultiTextSelection;
 import org.eclipse.jface.text.IRegion;
 import org.eclipse.jface.text.ITextOperationTarget;
 import org.eclipse.jface.text.ITextSelection;
@@ -138,6 +137,17 @@ final class EditorTracker implements IPartListener2, ISelectionListener {
     schedule();
   }
 
+  // 아래 셋은 쓰지 않지만 비워서라도 둔다. IPartListener2의 기본 메서드는 최근 버전에만 있어서, 빼면 오래된 이클립스에서 부를 때 오류가 난다.
+
+  @Override
+  public void partDeactivated(IWorkbenchPartReference ref) {}
+
+  @Override
+  public void partHidden(IWorkbenchPartReference ref) {}
+
+  @Override
+  public void partVisible(IWorkbenchPartReference ref) {}
+
   @Override
   public void selectionChanged(IWorkbenchPart part, ISelection selection) {
     if (selection instanceof IStructuredSelection s && !s.isEmpty()) {
@@ -215,8 +225,9 @@ final class EditorTracker implements IPartListener2, ISelectionListener {
       int line = caretLine(e, doc, sel);
       Map<String, Object> info = MiniJson.obj("abs", file.getAbsolutePath(), "languageId", languageId(file.getName()), "line", line, "dirty", e.isDirty());
       List<Object> selections = new ArrayList<>();
-      if (sel instanceof IMultiTextSelection multi && multi.getRegions() != null && multi.getRegions().length > 1) {
-        for (IRegion r : multi.getRegions()) if (r.getLength() > 0) selections.add(lines(doc, r.getOffset(), r.getLength()));
+      IRegion[] multi = MultiSelection.regions(sel);
+      if (multi != null) {
+        for (IRegion r : multi) if (r.getLength() > 0) selections.add(lines(doc, r.getOffset(), r.getLength()));
       } else if (sel != null && sel.getLength() > 0) {
         selections.add(lines(doc, sel.getOffset(), sel.getLength()));
       }

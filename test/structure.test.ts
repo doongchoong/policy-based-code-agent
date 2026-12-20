@@ -163,6 +163,25 @@ test('사이드카 규격: 사이드카가 보내는 요청·알림과 이클립
   for (const m of new Set([...tsRequests, ...tsNotifies, ...tsHandles])) assert.ok(doc.includes(`\`${m}\``), `docs/sidecar-protocol.md에 ${m}`);
 });
 
+test('이클립스 플러그인: 4.19에서도 돌도록, 그 뒤에 생긴 API는 감싼 클래스 안에서만 쓴다', () => {
+  const dir = path.join(__dirname, '../../eclipse/io.github.doongchoong.codeagent/src/io/github/doongchoong/codeagent');
+  const files = new Map(fs.readdirSync(dir).map((f) => [f, fs.readFileSync(path.join(dir, f), 'utf8')]));
+  // 이름 → 그 이름을 써도 되는 파일(LinkageError를 잡는 곳)
+  const newer: Record<string, string> = {
+    IMultiTextSelection: 'MultiSelection.java', // 4.22
+    NotificationPopup: 'Notifications.java', // 4.22 무렵
+  };
+  for (const [api, home] of Object.entries(newer)) {
+    for (const [f, src] of files) if (f !== home) assert.ok(!src.includes(api), `${f}에서 ${api}를 직접 쓰지 않는다(${home}를 거친다)`);
+  }
+  // IPartListener2의 기본 메서드는 최근 버전에만 있다. 구현하는 클래스는 메서드 8개를 모두 둔다.
+  const partMethods = ['partActivated', 'partBroughtToTop', 'partClosed', 'partDeactivated', 'partOpened', 'partHidden', 'partVisible', 'partInputChanged'];
+  for (const [f, src] of files) {
+    if (!/implements[^{]*\bIPartListener2\b/.test(src)) continue;
+    for (const m of partMethods) assert.ok(new RegExp(`public void ${m}\\(`).test(src), `${f}: ${m}`);
+  }
+});
+
 test('패널이 보내는 메시지는 모두 규격 문서의 "화면 → 호스트" 표에 있다', () => {
   const root = path.join(__dirname, '../..');
   const documented = new Set(panelToHostTypes(root));
