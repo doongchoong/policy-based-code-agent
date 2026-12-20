@@ -1,0 +1,25 @@
+# LiteLLM 설정: 모델 서버로 OpenCode Go를 쓴다(litellm.yaml과 모델 이름만 같고 연결할 곳이 다르다).
+#
+#   MODEL_API_KEY=<Go 키> LITELLM_MASTER_KEY=sk-... litellm --config litellm-opencode-go.yaml --port 4000
+#
+# Go는 요청마다 x-opencode-session 헤더가 없으면 400을 돌려준다.
+# 게이트웨이를 UPSTREAM_SESSION_HEADER=x-opencode-session으로 띄워, 확장이 보낸 대화 ID를 그 이름으로 넘긴다.
+# Go는 외부 서비스다. 외부로 보내면 안 되는 코드는 보내지 않는다.
+
+model_list:
+  - model_name: coder # 확장과 원격 설정이 아는 이름
+    litellm_params:
+      # 툴을 쓸 수 있고 프롬프트를 보관하지 않는(no-zdr가 아닌) 모델을 고른다.
+      model: openai/deepseek-v4.1-flash
+      api_base: https://opencode.ai/inference/go/openai/v1
+      api_key: os.environ/MODEL_API_KEY
+    model_info:
+      max_input_tokens: 1000000 # 게이트웨이가 /v1/models의 context_length로 붙인다(세션 사용량 %)
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  # 게이트웨이가 넘긴 x- 헤더(대화 ID)를 모델 서버까지 넘긴다.
+  forward_client_headers_to_llm_api: true
+
+litellm_settings:
+  drop_params: true

@@ -1,0 +1,10 @@
+{
+  "teams": {
+    "dev": { "config": "config/dev.json", "skills": "*" },
+    "partner": { "config": "config/partner.json", "skills": ["java-review"] }
+  },
+  "users": {
+    "dev-user": { "team": "dev", "name": "개발팀 시험 사용자" },
+    "partner-user": { "team": "partner", "name": "협력사 시험 사용자" }
+  }
+}

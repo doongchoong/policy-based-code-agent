@@ -1,5 +1,6 @@
 // 실제 LLM 서버로 확장을 끝까지 돌려 보는 라이브 테스트. scripts/run-vscode-tests.mjs --live가 실행한다.
-// 환경 변수: CODE_AGENT_SERVER, CODE_AGENT_MODEL, CODE_AGENT_TOKEN, CODE_AGENT_SESSION_HEADER(선택)
+// 환경 변수: CODE_AGENT_SERVER, CODE_AGENT_MODEL, CODE_AGENT_TOKEN,
+//            CODE_AGENT_SESSION_HEADER·CODE_AGENT_CONFIG_URL·CODE_AGENT_SKILLS_URL(선택, 서버 샘플을 거칠 때)
 // 워크스페이스는 sample-workspace 복사본이고, src/OrderController.java는 읽기 전용으로 둔다.
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
@@ -22,6 +23,8 @@ export async function run(): Promise<void> {
   await cfg.update('llmUrl', server, vscode.ConfigurationTarget.Global);
   await cfg.update('model', model, vscode.ConfigurationTarget.Global);
   await cfg.update('sessionHeader', env.CODE_AGENT_SESSION_HEADER ?? '', vscode.ConfigurationTarget.Global);
+  await cfg.update('configUrl', env.CODE_AGENT_CONFIG_URL ?? '', vscode.ConfigurationTarget.Global);
+  await cfg.update('skillsUrl', env.CODE_AGENT_SKILLS_URL ?? '', vscode.ConfigurationTarget.Global);
 
   const ext = vscode.extensions.getExtension('doongchoong.policy-based-code-agent');
   assert.ok(ext);
@@ -123,7 +126,7 @@ export async function run(): Promise<void> {
   const pending = api.changes.pendingContent('src/OrderController.java');
   console.log(
     [
-      `\n라이브 테스트 — ${model} @ ${server} (VS Code ${vscode.version})`,
+      `\n라이브 테스트 — ${model} @ ${server}${env.CODE_AGENT_CONFIG_URL ? ` (원격 설정 ${env.CODE_AGENT_CONFIG_URL})` : ''} (VS Code ${vscode.version})`,
       ...out,
       `\n변경 세트: ${api.changes.list().map((c) => `${c.rel}(${c.status})`).join(', ') || '없음'}`,
       pending !== undefined ? `\n--- OrderController.java 제안 ---\n${pending}` : '',

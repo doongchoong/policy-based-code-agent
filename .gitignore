@@ -10,3 +10,8 @@ eclipse/*/media/
 eclipse/*/node/
 eclipse/*/bin/
 eclipse/*/build/
+
+# 서버 샘플: 발급한 토큰(해시)과 요청 기록
+server-sample/state/
+server-sample/.venv/
+__pycache__/

@@ -6,7 +6,7 @@
 //   node scripts/run-vscode-tests.mjs          각본 서버로 툴·체크아웃·변경 세트 흐름 검사
 //   node scripts/run-vscode-tests.mjs --live   실제 LLM 서버로 sample-workspace를 고쳐 봄
 //     필요한 환경 변수: CODE_AGENT_SERVER, CODE_AGENT_MODEL, CODE_AGENT_TOKEN 또는 CODE_AGENT_TOKEN_FILE,
-//                       CODE_AGENT_SESSION_HEADER(선택)
+//                       CODE_AGENT_SESSION_HEADER·CODE_AGENT_CONFIG_URL·CODE_AGENT_SKILLS_URL(선택)
 import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';

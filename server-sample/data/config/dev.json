@@ -1,0 +1,16 @@
+{
+  "model": "coder",
+  "sessionHeader": "x-session-id",
+  "allowedTools": [
+    "read_file", "glob", "grep", "find_symbol", "file_outline", "go_to_definition", "find_references",
+    "get_problems", "plan_edits", "edit_file", "write_file", "todo_write", "open_file", "explore", "load_skill",
+    "run_task"
+  ],
+  "maxEditMode": "auto",
+  "exec": {
+    "level": "tasks",
+    "tasks": [
+      { "name": "test", "description": "단위 테스트를 돌린다", "command": "npm test", "requires": ["npm"], "timeoutSec": 600 }
+    ]
+  }
+}

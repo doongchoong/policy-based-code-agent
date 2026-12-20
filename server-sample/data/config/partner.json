@@ -1,0 +1,16 @@
+{
+  "model": "coder",
+  "sessionHeader": "x-session-id",
+  "allowedTools": [
+    "read_file", "glob", "grep", "find_symbol", "file_outline", "go_to_definition", "find_references",
+    "get_problems", "plan_edits", "edit_file", "write_file", "todo_write", "open_file", "explore", "load_skill"
+  ],
+  "editMode": "suggest",
+  "maxEditMode": "suggest",
+  "blockedPaths": [
+    "**/.git", "**/.git/**", "**/.svn/**", "**/.env", "**/.env.*", "**/.ssh/**",
+    "**/*.pem", "**/*.key", "**/*.p12", "**/*.pfx", "**/*.jks", "**/*.keystore",
+    "**/id_rsa*", "**/id_ed25519*", "**/.npmrc", "**/.netrc",
+    "**/config/prod/**"
+  ]
+}

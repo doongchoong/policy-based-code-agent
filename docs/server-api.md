@@ -913,6 +913,8 @@ x-session-id: code-agent-6f1c2a9e-3b7d-4c1e-9a52-0d8e7f6a1b2c
 | `GET /skills`, `GET /skills/{name}` | S1, S2 | 지어낸 예시 스킬 세 개 |
 | `POST /mcp` | M1, M2 | 지어낸 조회 툴 두 개(`handleMcp`). `GET`에는 405 |
 
+실제로 세울 때 시작점으로 쓸 샘플은 [server-sample/](../server-sample/README.md)에 있습니다. 파이썬 게이트웨이와 LiteLLM으로 C1·L1·L2·S1·S2를 받고, 이 장의 점검표를 그대로 통과합니다.
+
 `UPSTREAM=<OpenAI 호환 주소> npm run mock`으로 띄우면 L1·L2만 그 주소로 넘기고, 정책 검사는 그대로 합니다. 실제 모델이 정책 안에서 어떻게 움직이는지 볼 때 씁니다.
 
 ### 요청마다 확인하기

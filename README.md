@@ -81,6 +81,8 @@ CODE_AGENT_TOKEN_FILE=~/.config/opencode-go/api_key \
 npm run test:live
 ```
 
+서버 샘플(게이트웨이 → LiteLLM → Go)을 거쳐 원격 설정·스킬까지 돌리는 법은 [server-sample/README.md](server-sample/README.md#시험)에 있습니다.
+
 ## 설정
 
 기능마다 주소를 따로 넣습니다. LLM API 주소 말고는 **비워 두면 그 기능을 쓰지 않습니다**(빈 주소에서 다른 주소를 짐작해 만들지 않음).
@@ -130,6 +132,7 @@ LiteLLM 같은 OpenAI 호환 게이트웨이나 vLLM 서버에 바로 붙일 수
 - 원격 설정 응답은 [스키마](docs/remote-config.schema.json)로 검사할 수 있습니다. 값 하나라도 스키마에 맞지 않으면 확장은 대화를 시작하지 않으니, 서버에서 먼저 검사하세요.
 - 서버에는 이 넷 말고도 개발자·팀 권한, MCP 어댑터, 토큰 사용량을 다루는 관리 페이지를 둡니다(서버 규격 "서버 구성"). 확장은 관리 페이지를 부르지 않습니다.
 - `npm run mock`의 모의 서버가 네 서버를 모두 흉내 내는 본보기입니다.
+- 실제로 세울 때 시작점으로 쓸 샘플은 [server-sample/](server-sample/README.md)에 있습니다. 파이썬 게이트웨이 하나와 LiteLLM으로 원격 설정·스킬·LLM 프록시를 세우고, 회사 SSO 뒤의 페이지에서 개인 토큰을 발급합니다.
 
 ## 동작
 
@@ -438,6 +441,7 @@ scripts/
   eclipse-media.mjs      패널 화면 파일을 이클립스 플러그인 안으로 복사하고 eclipse.html을 만듦
   eclipse-node.mjs       사이드카 JS와 설정 목록(settings.json)을 이클립스 플러그인 안으로 복사
 eclipse/                 이클립스 플러그인. eclipse/README.md 참고
+server-sample/           서버 샘플: 파이썬 게이트웨이(포털 토큰, 정책 검사, 원격 설정·스킬) + LiteLLM. server-sample/README.md 참고
 ```
 
 ## 테스트와 패키징
@@ -454,7 +458,7 @@ npm run eclipse:prepare  # 컴파일하고 패널 화면·사이드카를 이클
 
 ## 아직 없는 것
 
-- SSO 로그인 구현 — 자리(`src/vsc/auth/`)와 갱신 흐름(`refresh`)은 있고, 지금 구현은 API 토큰
+- 확장 안의 SSO 로그인 — 자리(`src/vsc/auth/`)와 갱신 흐름(`refresh`)은 있고, 지금 구현은 API 토큰. 서버 쪽에서 SSO로 로그인해 토큰을 발급하는 방식은 [server-sample/](server-sample/README.md#인증-포털-토큰과-sso)에 있습니다
 - 스킬 목록·MCP 툴 목록 캐시(버전이 같으면 다시 받지 않기, `ttlMs` 따르기), 받지 못했을 때 마지막으로 받은 것 쓰기
 - 사용량 표시, 남은 한도가 적을 때 미리 속도 늦추기, 큰 작업 전 확인
 - 멀티 루트 워크스페이스(지금은 첫 번째 폴더만)

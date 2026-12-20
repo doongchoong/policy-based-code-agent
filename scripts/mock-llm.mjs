@@ -14,6 +14,7 @@
 // 할 수 있는 일:
 //   /config가 allowedTools(할 수 있는 일 목록)를 준다. 확장은 목록에 있는 툴만 모델에게 준다.
 //   LLM 요청은 프록시처럼 검사한다: 툴 목록이나 지난 툴 호출에 목록 밖 툴이 있으면 403으로 막는다(확장을 고쳐 툴을 더해도 막힘).
+//   POLICY=off면 이 검사를 건너뛴다. 앞에 정책을 검사하는 게이트웨이가 있을 때 쓴다(server-sample/README.md).
 // 기본 포트 4000(PORT 환경 변수로 바꿈)
 import http from 'node:http';
 
@@ -21,6 +22,7 @@ const PORT = Number(process.env.PORT ?? 4000);
 const UPSTREAM = (process.env.UPSTREAM ?? '').replace(/\/+$/, '');
 const MODEL = process.env.MODEL ?? (UPSTREAM ? 'deepseek-v4.1-flash' : 'mock-model');
 const SESSION_HEADER = process.env.SESSION_HEADER ?? (UPSTREAM.includes('opencode.ai') ? 'x-opencode-session' : '');
+const POLICY_OFF = process.env.POLICY === 'off';
 let remainingRequests = 100;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -363,7 +365,7 @@ const server = http.createServer((req, res) => {
         try {
           request = JSON.parse(body || '{}');
         } catch {}
-        const bad = policyViolation(request);
+        const bad = POLICY_OFF ? [] : policyViolation(request);
         if (bad.length) {
           console.log(`[mock] 차단(목록 밖 툴): ${bad.join(', ')}`);
           return json(403, {

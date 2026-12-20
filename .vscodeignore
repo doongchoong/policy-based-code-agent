@@ -15,3 +15,4 @@ node_modules/**
 *.vsix
 .gitignore
 eclipse/**
+server-sample/**
