@@ -175,7 +175,7 @@
           "exclusiveMinimum": 0
         },
         "confirm": {
-          "description": "always면 작업 모드와 상관없이 돌리기 전에 매번 묻는다.",
+          "description": "always면 작업 모드와 상관없이(자동 모드 포함) 돌리기 전에 매번 묻는다. 없으면 제안만·검토 모드에서 모델이 쓴 명령만 묻고, 자동 모드는 묻지 않는다.",
           "enum": [
             "always"
           ]

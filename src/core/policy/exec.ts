@@ -109,13 +109,17 @@ export function readExecPolicy(v: unknown): ExecPolicy {
 export type RunKind = 'task' | 'command' | 'mcp';
 
 /**
- * 돌리기 전에 개발자에게 물을지. 테스트는 디스크의 파일로 돌기 때문에, 디스크에 코드를 올린 쪽이 누구인지로 정한다.
- * 제안만·검토 모드는 개발자가 보고 반영·저장했으니 묻지 않고, 자동 모드는 모델이 저장했으니 매번 묻는다.
- * 모델이 쓴 명령과 confirm: always는 모드와 상관없이 묻는다.
+ * 돌리기 전에 개발자에게 물을지.
+ * - confirm: always(서버 정책)면 모드와 상관없이 묻는다.
+ * - 자동 모드는 개발자가 고치고·저장하고·돌리는 것까지 맡긴 모드라 묻지 않는다. 모델이 쓴 명령도 같다.
+ *   확장의 확인은 정직한 확장을 위한 안전벨트이고, 실제로 막는 곳은 서버(게이트웨이, 실행 권한)다.
+ * - 제안만·검토 모드: 등록 작업과 시험 실행 MCP 툴은 개발자가 보고 반영·저장한 코드로 도니 묻지 않고,
+ *   모델이 쓴 명령은 묻는다.
  */
 export function needsRunConfirm(kind: RunKind, mode: EditMode, confirm?: 'always'): boolean {
-  if (confirm === 'always' || kind === 'command') return true;
-  return mode === 'auto';
+  if (confirm === 'always') return true;
+  if (mode === 'auto') return false;
+  return kind === 'command';
 }
 
 // ---------- 명령 단계 ----------

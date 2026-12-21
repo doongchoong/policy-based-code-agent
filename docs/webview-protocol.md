@@ -328,7 +328,7 @@ void post(String json) {
 
 ### 수정 내용(diff)
 
-`toolEnd`의 `diff`는 툴이 파일을 고쳤을 때만 옵니다(`edit_file`, `write_file`). 모델에게는 보내지 않고 화면에만 보냅니다. 호스트가 고치기 전·후 글로 `src/core/diff.ts`의 `diffLines`를 불러 만듭니다(git을 쓰지 않음).
+`toolEnd`의 `diff`는 툴이 파일을 고쳤을 때만 옵니다(`edit_file`, `write_file`, `delete_file`). 모델에게는 보내지 않고 화면에만 보냅니다. 호스트가 고치기 전·후 글로 `src/core/diff.ts`의 `diffLines`를 불러 만듭니다(git을 쓰지 않음).
 
 ```ts
 {
@@ -336,6 +336,7 @@ void post(String json) {
   isNew?: true,          // 새 파일
   pending?: true,        // 파일에는 반영하지 않고 제안으로만 쌓음(체크아웃 전이거나 '제안만' 모드)
   saved?: true,          // 반영하고 저장까지 함(자동 모드)
+  deleted?: true,        // 지우는 파일. pending이면 삭제 제안, 아니면 바로 지움(자동 모드)
   added: number, removed: number,
   truncated: boolean,    // 너무 커서 앞부분만 담음(줄 300개, 줄당 400자)
   hunks: {

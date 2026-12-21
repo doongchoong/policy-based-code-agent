@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { Agent, type ChatFn, type Tool } from '../src/core/agent';
+import { Agent, MAX_BLOCKED_REPLIES, type ChatFn, type Tool } from '../src/core/agent';
+import { LlmError } from '../src/core/llm';
 import { abortError, type CompletionResult, type ToolCall } from '../src/core/types';
 
 const call = (id: string, name: string, args: unknown): ToolCall => ({
@@ -135,6 +136,73 @@ describe('Agent', () => {
     assert.equal(shown[0][0], 'run_shell');
     assert.equal(shown[0][2], true);
     assert.match(shown[0][1], /^오류: 없는 툴입니다: run_shell/);
+  });
+
+  it('프록시가 정책 밖 툴 호출이 든 답을 막으면, 없는 툴을 부른 것처럼 모델에게 알리고 다시 묻는다', async () => {
+    const blocked = (partial: string) =>
+      new LlmError('서버가 정책에 따라 모델의 답을 막았습니다: …', undefined, { error: { type: 'policy', code: 'tool_call_blocked' } }, { calls: ['run_shell'], partial });
+    const sent: Array<Array<{ role: string; content?: unknown; tool_calls?: unknown }>> = [];
+    const replies: Array<CompletionResult | LlmError> = [
+      blocked('먼저 확인할게요'),
+      { content: '', toolCalls: [call('b', 'echo', { text: 'x' })], finishReason: 'tool_calls' },
+      { content: '끝', toolCalls: [], finishReason: 'stop' },
+    ];
+    const shown: Array<[string, string, boolean]> = [];
+    const ends: string[] = [];
+    const agent = new Agent('sys');
+    const outcome = await agent.run('정리해줘', {
+      chat: async (messages) => {
+        sent.push(messages.map((m) => ({ ...m })));
+        const r = replies.shift()!;
+        if (r instanceof Error) throw r;
+        return r;
+      },
+      tools: [echo],
+      maxIterations: 5,
+      maxToolResultChars: 1000,
+      signal: new AbortController().signal,
+      events: { onToolEnd: (c, r, isError) => shown.push([c.function.name, r, isError]), onTurnEnd: (c) => ends.push(c) },
+    });
+    assert.equal(outcome, 'done');
+    assert.equal(ends[0], '먼저 확인할게요', '막히기 전까지 받은 글로 그 답을 닫는다');
+    assert.equal(sent[1].at(-2)?.content, '먼저 확인할게요');
+    assert.match(String(sent[1].at(-1)?.content), /^\[확장 알림\] 없는 툴입니다: run_shell\. 실행하지 않았습니다\. 쓸 수 있는 툴: echo/);
+    for (const msgs of [sent[2], agent.messages]) assert.doesNotMatch(JSON.stringify(msgs), /run_shell|확장 알림/, '기록에는 남기지 않는다');
+    assert.deepEqual(shown[0].slice(0, 1).concat(String(shown[0][2])), ['run_shell', 'true'], '화면에는 실패한 단계로');
+  });
+
+  it('한 질문에서 답이 거듭 막히면 다시 묻지 않고 그 오류로 끝낸다', async () => {
+    let calls = 0;
+    const agent = new Agent('sys');
+    await assert.rejects(
+      agent.run('해줘', {
+        chat: async () => {
+          calls++;
+          throw new LlmError('서버가 정책에 따라 모델의 답을 막았습니다: …', undefined, undefined, { calls: ['run_shell'], partial: '' });
+        },
+        tools: [echo],
+        maxIterations: 10,
+        maxToolResultChars: 1000,
+        signal: new AbortController().signal,
+      }),
+      /모델의 답을 막았습니다/,
+    );
+    assert.equal(calls, MAX_BLOCKED_REPLIES + 1);
+    // 요청 자체가 막힌 403(blockedCalls 없음)은 다시 묻지 않는다.
+    let once = 0;
+    await assert.rejects(
+      new Agent('sys').run('해줘', {
+        chat: async () => {
+          once++;
+          throw new LlmError('LLM 서버 오류 403', 403, { error: { type: 'policy', code: 'tool_not_allowed' } });
+        },
+        tools: [echo],
+        maxIterations: 10,
+        maxToolResultChars: 1000,
+        signal: new AbortController().signal,
+      }),
+    );
+    assert.equal(once, 1);
   });
 
   it('없는 툴만 계속 부르면 반복 상한에서 멈추고, 툴이 하나도 없으면 글로만 답하라고 안내한다', async () => {

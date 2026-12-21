@@ -373,8 +373,9 @@ export class TurnRunner implements ChatFeature {
 function errorMessage(e: unknown, tokens: HostTokenSource): PanelMsg {
   const limited = e instanceof ContextLimitError;
   // 서버(프록시)가 권한 밖 요청이라고 막은 것. 대화 중에 권한이 바뀌었을 수 있으니 새 대화를 권한다.
-  const blocked = e instanceof LlmError && e.status === 403 && e.type === 'policy';
-  const authFailed = !blocked && e instanceof LlmError && (e.status === 401 || e.status === 403);
+  // 모델의 답을 막은 것(blockedCalls)은 거듭 막혀 멈춘 경우라 새 대화가 필요 없다(이 대화를 이어 가면 됨).
+  const blocked = e instanceof LlmError && e.status === 403 && e.type === 'policy' && !e.blockedCalls;
+  const authFailed = !blocked && e instanceof LlmError && !e.blockedCalls && (e.status === 401 || e.status === 403);
   return {
     type: 'error',
     text: blocked

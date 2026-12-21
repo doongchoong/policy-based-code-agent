@@ -6,7 +6,7 @@
  * suggest: 파일을 건드리지 않고 고칠 내용을 모두 변경 세트에 제안으로 쌓는다
  * review : 편집기에 반영하고 저장은 개발자가 한다(읽기 전용 파일은 체크아웃 카드의 버튼으로 이어 감)
  * auto   : 편집기에 반영하고 바로 저장한다(읽기 전용 파일은 체크아웃된 것을 알아채면 바로 이어 감)
- * 삭제·이름 바꾸기는 어느 모드에서나 제안으로만 쌓는다.
+ * 삭제·이름 바꾸기는 자동 모드에서만 바로 적용하고(applyFileOpNow), 다른 모드에서는 제안으로 쌓는다.
  */
 export const EDIT_MODES = ['suggest', 'review', 'auto'] as const;
 export type EditMode = (typeof EDIT_MODES)[number];
@@ -62,6 +62,12 @@ export const decideCreate = (mode: EditMode): 'suggest' | 'create' => (mode === 
 
 /** 반영한 뒤 저장까지 할지(자동 모드). 개발자가 저장하지 않은 변경이 있던 파일인지는 변경 세트가 따로 본다. */
 export const saveAfterApply = (mode: EditMode): boolean => mode === 'auto';
+
+/**
+ * 삭제·이름 바꾸기를 바로 적용할지(자동 모드). 아니면 변경 세트에 제안으로 쌓아 개발자가 적용한다.
+ * 바로 적용해도 읽기 전용(형상관리 대상) 파일은 지우거나 옮기지 않고 제안으로 남는다(변경 세트의 apply가 정함).
+ */
+export const applyFileOpNow = (mode: EditMode): boolean => mode === 'auto';
 
 /** 이미 쌓인 제안에 이어 고칠 때, 그 제안이 '제안만' 모드의 제안인지(체크아웃 대기 제안이 아니라) */
 export const stacksAsSuggestion = (wasSuggested: boolean | undefined, mode: EditMode): boolean => wasSuggested === true || mode === 'suggest';

@@ -55,6 +55,11 @@
         b.title = '작업 모드가 자동이라 반영하고 저장까지 했습니다';
         head.append(b);
       }
+      if (d.deleted && !d.pending) {
+        const b = el('span', 'ca-badge ca-badge-ok', '지움');
+        b.title = '작업 모드가 자동이라 바로 지웠습니다. IDE 설정에 따라 휴지통이나 로컬 기록에 남습니다';
+        head.append(b);
+      }
       if (d.pending) {
         const b = el('span', 'ca-badge ca-badge-warn', d.deleted ? '삭제 제안' : '제안');
         b.title = d.deleted

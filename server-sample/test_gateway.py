@@ -53,17 +53,68 @@ class FakeLiteLLM(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         self.seen.append({'path': self.path, 'headers': dict(self.headers), 'body': body})
-        if body['messages'][0]['content'] == 'busy':
+        content = body['messages'][0]['content']
+        if content == 'busy':
             return self.reply(429, {'error': {'message': 'slow down'}}, {'Retry-After': '3'})
+        script = SCRIPTS.get(content)
+        if script and script.get('json'):
+            return self.reply(200, script['json'])
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
-        for chunk in (
-            {'choices': [{'index': 0, 'delta': {'content': '안녕'}}]},
-            {'choices': [], 'usage': {'prompt_tokens': 11, 'completion_tokens': 2, 'total_tokens': 13}},
-        ):
+        chunks = script['chunks'] if script else [{'choices': [{'index': 0, 'delta': {'content': '안녕'}}]}]
+        for chunk in [*chunks, {'choices': [], 'usage': {'prompt_tokens': 11, 'completion_tokens': 2, 'total_tokens': 13}}]:
             self.wfile.write(f'data: {json.dumps(chunk, ensure_ascii=False)}\n\n'.encode())
-        self.wfile.write(b'data: [DONE]\n\n')
+        if not (script and script.get('no_done')):
+            self.wfile.write(b'data: [DONE]\n\n')
+
+
+def calls(*names: str, text: str = '먼저 살펴볼게요.') -> list[dict]:
+    """글 한 조각 뒤에 툴 호출(첫 조각: index·id·이름, 둘째 조각: 인자)을 보내는 스트림 조각들."""
+    out: list[dict] = [{'choices': [{'index': 0, 'delta': {'content': text}}]}]
+    for i, n in enumerate(names):
+        out.append({'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': i, 'id': f'call_{i}', 'type': 'function', 'function': {'name': n, 'arguments': ''}}]}}]})
+        out.append({'choices': [{'index': 0, 'delta': {'tool_calls': [{'index': i, 'function': {'arguments': '{"pattern":"**/*.java"}'}}]}}]})
+    out.append({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls'}]})
+    return out
+
+
+def split_name(*parts: str) -> list[dict]:
+    """이름을 조각으로 나눠 보내는 스트림(index 없이 이어지는 조각). 확장은 이어 붙여 한 이름으로 본다."""
+    out: list[dict] = [{'choices': [{'index': 0, 'delta': {'tool_calls': [{'id': 'call_s', 'function': {'name': parts[0]}}]}}]}]
+    out += [{'choices': [{'index': 0, 'delta': {'tool_calls': [{'function': {'name': p}}]}}]} for p in parts[1:]]
+    return out
+
+
+# 질문 글(첫 메시지)로 고르는 가짜 모델의 답
+SCRIPTS: dict[str, dict] = {
+    'call glob': {'chunks': calls('glob')},
+    'call run_shell': {'chunks': calls('run_shell')},
+    'call run_task': {'chunks': calls('run_task')},
+    'call glob+delete_file': {'chunks': calls('glob', 'delete_file')},
+    'call glob no done': {'chunks': calls('glob'), 'no_done': True},
+    'call run_shell no done': {'chunks': calls('run_shell'), 'no_done': True},
+    'split delete_file': {'chunks': split_name('delete_', 'file')},
+    'json run_shell': {
+        'json': {'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': None, 'tool_calls': [
+            {'id': 'c1', 'type': 'function', 'function': {'name': 'run_shell', 'arguments': '{}'}}]}, 'finish_reason': 'tool_calls'}]}
+    },
+    'json glob': {
+        'json': {'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': None, 'tool_calls': [
+            {'id': 'c1', 'type': 'function', 'function': {'name': 'glob', 'arguments': '{}'}}]}, 'finish_reason': 'tool_calls'}]}
+    },
+}
+
+
+def sse_events(raw: bytes) -> list[object]:
+    """받은 SSE의 data 값들(JSON이면 풀어서)."""
+    out: list[object] = []
+    for block in raw.decode().split('\n\n'):
+        data = [line[5:].lstrip() for line in block.split('\n') if line.startswith('data:')]
+        if data:
+            value = '\n'.join(data)
+            out.append(value if value == '[DONE]' else json.loads(value))
+    return out
 
 
 def start(server: ThreadingHTTPServer) -> ThreadingHTTPServer:
@@ -194,6 +245,82 @@ class GatewayTest(unittest.TestCase):
         sent = {k.lower(): v for k, v in FakeLiteLLM.seen[-1]['headers'].items()}
         self.assertEqual(sent.get('x-opencode-session'), 'code-agent-2')
         self.assertNotIn('x-session-id', sent)
+
+    def audit_last(self) -> dict:
+        return json.loads((self.tmp / 'state' / 'audit.jsonl').read_text(encoding='utf-8').splitlines()[-1])
+
+    def test_응답_허용된_툴_호출은_조각_그대로_넘긴다(self) -> None:
+        app = self.gateway()
+        token, _ = app.store.issue('dev-user')
+        for content in ('call glob', 'call glob no done'):
+            status, _, raw = self.chat(token, tools=['glob'], content=content)
+            self.assertEqual(status, 200)
+            events = sse_events(raw)
+            sent = [e for e in events if isinstance(e, dict) and e.get('choices')]
+            self.assertEqual(sent, SCRIPTS[content]['chunks'], f'{content}: 순서와 내용이 그대로')
+            self.assertFalse(any(isinstance(e, dict) and 'error' in e for e in events))
+            self.assertEqual(self.audit_last()['calls'], ['glob'])
+            self.assertNotIn('blocked_response', self.audit_last())
+
+    def test_응답_정책_밖_툴_호출은_확장에_넘기지_않고_error로_끊는다(self) -> None:
+        app = self.gateway()
+        dev, _ = app.store.issue('dev-user')
+        partner, _ = app.store.issue('partner-user')
+        cases = (
+            (dev, 'call run_shell', ['run_shell']),  # 모르는 툴을 지어냄(프롬프트 주입 등)
+            (partner, 'call run_task', ['run_task']),  # 그 팀에 실행 권한이 없음
+            (dev, 'call glob+delete_file', ['delete_file']),  # 허용된 호출과 섞여도 응답의 툴 호출을 모두 버린다
+            (dev, 'call run_shell no done', ['run_shell']),  # [DONE] 없이 끝나도
+        )
+        for token, content, blocked in cases:
+            status, _, raw = self.chat(token, tools=['glob'], content=content)
+            self.assertEqual(status, 200, '스트림을 연 뒤라 200')
+            events = sse_events(raw)
+            self.assertFalse(any(isinstance(e, dict) and any('tool_calls' in (c.get('delta') or {}) for c in e.get('choices') or []) for e in events),
+                             f'{content}: 툴 호출 조각이 하나도 가지 않아야 함')
+            self.assertEqual(events[0], SCRIPTS[content]['chunks'][0], '툴 호출 앞의 글은 이미 넘어갔다')
+            err = [e for e in events if isinstance(e, dict) and 'error' in e]
+            self.assertEqual(len(err), 1)
+            self.assertEqual((err[0]['error']['type'], err[0]['error']['code'], err[0]['error']['tools']), ('policy', 'tool_call_blocked', blocked))
+            self.assertEqual(events[-1], '[DONE]')
+            self.assertEqual(self.audit_last()['blocked_response'], blocked)
+
+    def test_응답_이름을_조각으로_나눠_보내도_확장과_같이_이어_붙여_검사한다(self) -> None:
+        # 허용 목록 없이 막을 툴만 정한 팀: 조각("delete_", "file")을 하나씩 보면 통과하지만 확장은 delete_file로 붙인다.
+        cfg = json.loads((self.data / 'config' / 'dev.json').read_text(encoding='utf-8'))
+        cfg.pop('allowedTools')
+        cfg['disabledTools'] = ['delete_file']
+        (self.data / 'config' / 'dev.json').write_text(json.dumps(cfg), encoding='utf-8')
+        app = self.gateway()
+        token, _ = app.store.issue('dev-user')
+        _, _, raw = self.chat(token, tools=['glob'], content='split delete_file')
+        err = [e for e in sse_events(raw) if isinstance(e, dict) and 'error' in e]
+        self.assertEqual(err[0]['error']['tools'], ['delete_file'])
+
+    def test_응답_스트리밍이_아닌_답은_헤더_전에_403으로_막는다(self) -> None:
+        app = self.gateway()
+        token, _ = app.store.issue('dev-user')
+        status, body = self.json_call('POST', '/v1/chat/completions', token, {'model': 'x', 'messages': [{'role': 'user', 'content': 'json run_shell'}]})
+        self.assertEqual((status, body['error']['type'], body['error']['code'], body['error']['tools']), (403, 'policy', 'tool_call_blocked', ['run_shell']))
+        status, body = self.json_call('POST', '/v1/chat/completions', token, {'model': 'x', 'messages': [{'role': 'user', 'content': 'json glob'}]})
+        self.assertEqual(status, 200)
+        self.assertEqual(body['choices'][0]['message']['tool_calls'][0]['function']['name'], 'glob')
+
+    def test_응답_이름_모으기는_확장의_규칙을_따른다(self) -> None:
+        def names(*deltas: dict) -> tuple[list[str], bool]:
+            w = gateway.CallNames()
+            for d in deltas:
+                w.push({'choices': [{'index': 0, 'delta': {'tool_calls': [d]}}]})
+            return w.names(), w.invalid
+
+        self.assertEqual(names({'index': 0, 'function': {'name': 'glob'}}, {'index': 0, 'function': {'name': 'glob'}}), (['glob'], False), '같은 이름을 되풀이하면 한 번만')
+        self.assertEqual(names({'index': 0, 'function': {'name': 'run_'}}, {'index': 0, 'function': {'name': 'task'}}), (['run_task'], False), '다른 조각은 이어 붙임')
+        self.assertEqual(names({'id': 'a', 'function': {'name': 'glob'}}, {'id': 'b', 'function': {'name': 'grep'}}, {'id': 'a', 'function': {'name': 'x'}}), (['globx', 'grep'], False), 'index가 없으면 id로')
+        self.assertEqual(names({'index': 1, 'function': {'name': 'glob'}}, {'function': {'name': '_more'}}), (['glob_more'], False), 'id도 없으면 바로 앞 호출에 이어 붙임')
+        self.assertEqual(names({'index': 0, 'function': {'name': 5}})[1], True, '이름이 글이 아니면 막을 대상')
+        w = gateway.CallNames()
+        w.push({'choices': [{'index': 0, 'delta': {}}, {'index': 1, 'delta': {'tool_calls': [{'index': 0, 'function': {'name': 'run_shell'}}]}}]})
+        self.assertEqual(w.names(), ['run_shell'], '확장이 보지 않는 둘째 선택지도 검사')
 
     def test_L2_목록_밖_툴은_툴_목록이든_지난_호출이든_403_policy(self) -> None:
         app = self.gateway()

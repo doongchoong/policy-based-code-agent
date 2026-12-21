@@ -3,7 +3,17 @@ import type { Tool, ToolOutput } from '../core/agent';
 import { diffLines } from '../core/diff';
 import type { PathGuard, ResolvedPath } from '../core/pathGuard';
 import { applyReplacement, numberLines, planReplace } from '../core/textEdit';
-import { afterCheckout, checkoutOutcome, checkoutWatch, decideCreate, decideEdit, saveAfterApply, stacksAsSuggestion, type EditMode } from '../core/policy/edit';
+import {
+  afterCheckout,
+  applyFileOpNow,
+  checkoutOutcome,
+  checkoutWatch,
+  decideCreate,
+  decideEdit,
+  saveAfterApply,
+  stacksAsSuggestion,
+  type EditMode,
+} from '../core/policy/edit';
 import { abortError } from '../core/types';
 import { isWritable, proposalName, type ChangeSet } from './changeSet';
 import type { CheckoutPrompter } from './checkout';
@@ -154,6 +164,17 @@ function assertMovable(ctx: ToolContext, r: ResolvedPath, verb: string): void {
   if (ctx.docs.isDirty(r.abs)) {
     throw new Error(`저장하지 않은 변경이 있는 파일입니다: ${r.rel}. 개발자가 저장하거나 되돌린 뒤에 다시 요청하세요.`);
   }
+}
+
+/**
+ * 방금 쌓은 삭제·이름 바꾸기 제안을 작업 모드가 자동이면 바로 적용한다(개발자가 적용을 누른 것과 같은 길).
+ * 적용하지 못하면(읽기 전용 등) 제안으로 남기고, 모델에게 줄 까닭을 돌려준다.
+ */
+async function applyNow(ctx: ToolContext, rel: string): Promise<{ done: boolean; why: string }> {
+  if (!applyFileOpNow(modeOf(ctx))) return { done: false, why: '' };
+  const said = await ctx.changes.apply(rel);
+  if (!ctx.changes.unresolved(rel)) return { done: true, why: '' };
+  return { done: false, why: `\n자동 모드지만 바로 적용하지 못했습니다: ${said.replace(/^[^:]*: /, '')}` };
 }
 
 /** 비교 화면용 지금 내용. 바이너리·너무 큰 파일은 빈 글(내용 없이 제안만). */
@@ -495,7 +516,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
   const deleteFile: Tool = {
     name: 'delete_file',
     description:
-      '파일을 지우자고 제안한다. 바로 지우지 않고 변경 세트에 삭제 제안으로 쌓으며, 개발자가 확인하고 적용해야 지워진다. 폴더는 지우지 않는다. 왜 지우는지 답변에서 짧게 설명한다. 이 파일을 참조하는 곳이 있으면 먼저 grep으로 찾아 edit_file로 고친다.',
+      '파일을 지운다. 작업 모드가 자동이면 바로 지우고, 아니면 변경 세트에 삭제 제안으로 쌓아 개발자가 적용해야 지워진다(결과의 status로 알 수 있다). 읽기 전용(형상관리 대상) 파일은 지우지 않고 제안으로 남긴다. 폴더는 지우지 않는다. 왜 지우는지 답변에서 짧게 설명한다. 이 파일을 참조하는 곳이 있으면 먼저 grep으로 찾아 edit_file로 고친다.',
     parameters: {
       type: 'object',
       properties: { path: { type: 'string', description: '지울 파일(워크스페이스 기준 상대 경로)' } },
@@ -506,9 +527,19 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       assertMovable(ctx, r, '지우지');
       const current = await currentTextOrEmpty(ctx, r);
       ctx.changes.recordDelete(r.rel, r.abs, current);
+      const now = await applyNow(ctx, r.rel);
+      if (now.done) {
+        return withDiff(
+          `${JSON.stringify({ status: 'deleted', path: r.rel })}\n파일을 지웠습니다(IDE 설정에 따라 휴지통이나 로컬 기록에 남습니다).`,
+          r.rel,
+          current,
+          '',
+          { deleted: true },
+        );
+      }
       return withDiff(
         `${JSON.stringify({ status: 'proposed', action: 'delete', path: r.rel })}
-삭제를 변경 세트에 제안으로 쌓았습니다. 파일은 아직 그대로 있고, 개발자가 확인하고 적용해야 지워집니다.`,
+삭제를 변경 세트에 제안으로 쌓았습니다. 파일은 아직 그대로 있고, 개발자가 확인하고 적용해야 지워집니다.${now.why}`,
         r.rel,
         current,
         '',
@@ -520,7 +551,7 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
   const renameFile: Tool = {
     name: 'rename_file',
     description:
-      '파일 이름을 바꾸거나 다른 폴더로 옮기자고 제안한다. 바로 옮기지 않고 변경 세트에 제안으로 쌓으며, 개발자가 적용해야 옮겨진다. 적용 전까지 파일은 원래 경로에 있고 그 파일은 고칠 수 없으니, 내용을 고칠 것이 있으면 먼저 고친 뒤 제안한다. 이 파일을 참조하는 곳(import, 패키지 선언 등)은 edit_file로 따로 고친다. 폴더는 옮기지 않는다.',
+      '파일 이름을 바꾸거나 다른 폴더로 옮긴다. 작업 모드가 자동이면 바로 옮기고, 아니면 변경 세트에 제안으로 쌓아 개발자가 적용해야 옮겨진다(결과의 status로 알 수 있다). 제안으로 남은 동안 파일은 원래 경로에 있고 그 파일은 고칠 수 없으니, 내용을 고칠 것이 있으면 먼저 고친 뒤 옮긴다. 읽기 전용(형상관리 대상) 파일은 옮기지 않고 제안으로 남긴다. 이 파일을 참조하는 곳(import, 패키지 선언 등)은 edit_file로 따로 고친다. 폴더는 옮기지 않는다.',
     parameters: {
       type: 'object',
       properties: {
@@ -538,8 +569,10 @@ export function createLocalTools(ctx: ToolContext): Tool[] {
       const other = ctx.changes.renameTargetOf(b.rel);
       if (other) throw new Error(`${other.rel}을(를) ${b.rel}(으)로 옮기는 제안이 이미 있습니다.`);
       ctx.changes.recordRename(a.rel, a.abs, b.rel, b.abs, await currentTextOrEmpty(ctx, a));
+      const now = await applyNow(ctx, a.rel);
+      if (now.done) return `${JSON.stringify({ status: 'renamed', from: a.rel, to: b.rel })}\n파일을 옮겼습니다. 이제 ${b.rel}에 있습니다.`;
       return `${JSON.stringify({ status: 'proposed', action: 'rename', from: a.rel, to: b.rel })}
-이름 바꾸기를 변경 세트에 제안으로 쌓았습니다. 개발자가 적용하기 전까지 파일은 ${a.rel}에 있습니다.`;
+이름 바꾸기를 변경 세트에 제안으로 쌓았습니다. 개발자가 적용하기 전까지 파일은 ${a.rel}에 있습니다.${now.why}`;
     },
   };
 

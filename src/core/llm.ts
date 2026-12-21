@@ -24,16 +24,27 @@ export interface LlmOptions {
   signal?: AbortSignal;
 }
 
+/** 프록시가 모델의 답에 든 정책 밖 툴 호출을 막았다는 오류 코드(서버 규격 7장 5번). 요청을 막을 때는 tool_not_allowed. */
+export const TOOL_CALL_BLOCKED = 'tool_call_blocked';
+
 export class LlmError extends Error {
   /** 서버가 OpenAI 형식 오류 본문({error: {type, code, message}})을 줬으면 그 값 */
   readonly type?: string;
   readonly code?: string;
   readonly serverMessage?: string;
+  /**
+   * 프록시가 모델의 답을 막았을 때 그 답이 부르려던 툴 이름(모르면 빈 목록). 에이전트는 이것을 '없는 툴'로 모델에게 알리고 다시 묻는다.
+   * 요청 자체가 막힌 403에는 없다.
+   */
+  readonly blockedCalls?: string[];
+  /** 막히기 전까지 받은 답의 글 */
+  readonly partial?: string;
 
   constructor(
     message: string,
     readonly status?: number,
     body?: unknown,
+    blocked?: { calls: string[]; partial: string },
   ) {
     super(message);
     const err = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
@@ -43,7 +54,17 @@ export class LlmError extends Error {
       if (typeof code === 'string') this.code = code;
       if (typeof m === 'string') this.serverMessage = m.slice(0, 500);
     }
+    if (blocked) {
+      this.blockedCalls = blocked.calls;
+      this.partial = blocked.partial;
+    }
   }
+}
+
+/** 오류 본문의 tools(막은 툴 이름) */
+function blockedNames(body: unknown): string[] {
+  const tools = body && typeof body === 'object' ? (body as { error?: { tools?: unknown } }).error?.tools : undefined;
+  return Array.isArray(tools) ? tools.filter((t): t is string => typeof t === 'string') : [];
 }
 
 function parseJson(text: string): unknown {
@@ -196,7 +217,16 @@ export async function streamChat(
       }
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new LlmError(`LLM 서버 오류 ${res.status}: ${text.slice(0, 500)}`, res.status, parseJson(text));
+        const body = parseJson(text);
+        const err = new LlmError(`LLM 서버 오류 ${res.status}: ${text.slice(0, 500)}`, res.status, body);
+        // 스트리밍이 아닌 답을 프록시가 막은 것(헤더 전이라 403). 스트림 중간에 막힌 것과 똑같이 다룬다.
+        if (res.status === 403 && err.type === 'policy' && err.code === TOOL_CALL_BLOCKED) {
+          throw new LlmError(`서버가 정책에 따라 모델의 답을 막았습니다: ${err.serverMessage ?? '사유 없음'}`, 403, body, {
+            calls: blockedNames(body),
+            partial: '',
+          });
+        }
+        throw err;
       }
 
       const acc = new CompletionAccumulator();
@@ -219,7 +249,17 @@ export async function streamChat(
           continue;
         }
         if (chunk?.error) {
-          throw new LlmError(`LLM 서버 오류: ${chunk.error.message ?? JSON.stringify(chunk.error)}`);
+          // 프록시가 모델의 답(정책 밖 툴 호출)을 막고 스트림 중간에 끊은 것. 이 답은 통째로 버려 아무 툴도 돌리지 않는다.
+          // 스트림 중간의 policy 오류는 답을 막은 것뿐이다(요청을 막을 때는 헤더 전에 403).
+          const policy = chunk.error.type === 'policy';
+          const why = chunk.error.message ?? JSON.stringify(chunk.error);
+          if (policy) {
+            throw new LlmError(`서버가 정책에 따라 모델의 답을 막았습니다: ${why}`, undefined, chunk, {
+              calls: blockedNames(chunk),
+              partial: acc.content,
+            });
+          }
+          throw new LlmError(`LLM 서버 오류: ${why}`, undefined, chunk);
         }
         const text = acc.push(chunk);
         if (text) cb.onDelta?.(text);

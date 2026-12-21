@@ -76,6 +76,44 @@ describe('streamChat', () => {
     assert.equal(sent.tools[0].function.name, 'glob');
   });
 
+  it('스트림 중간에 정책 차단(error)이 오면 그 응답을 버리고, 앞서 받은 툴 호출도 돌려주지 않는다', async () => {
+    handlers.push((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '먼저 볼게요' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'glob', arguments: '{}' } }] } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ error: { type: 'policy', code: 'tool_call_blocked', tools: ['run_shell'], message: '허용되지 않은 툴(run_shell)을 부르려 했습니다.' } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+    const deltas: string[] = [];
+    await assert.rejects(
+      streamChat({ baseUrl: url, model: 'm', idleTimeoutMs: 2000 }, [{ role: 'user', content: 'hi' }], [], { onDelta: (t) => deltas.push(t) }),
+      (e: unknown) => {
+        assert.ok(e instanceof LlmError);
+        assert.equal(e.type, 'policy');
+        assert.equal(e.code, 'tool_call_blocked');
+        assert.equal(e.status, undefined, '403이 아니라 새 대화를 권하지 않는다');
+        assert.match(e.message, /^서버가 정책에 따라 모델의 답을 막았습니다: 허용되지 않은 툴\(run_shell\)/);
+        assert.deepEqual([e.blockedCalls, e.partial], [['run_shell'], '먼저 볼게요'], '에이전트가 없는 툴로 알릴 이름과 받은 글');
+        return true;
+      },
+    );
+    assert.deepEqual(deltas, ['먼저 볼게요']);
+  });
+
+  it('스트리밍이 아닌 답을 막은 403(tool_call_blocked)은 스트림 중간 차단과 같게, 요청을 막은 403은 그대로 둔다', async () => {
+    const forbid = (code: string) => (_req: http.IncomingMessage, res: http.ServerResponse) =>
+      res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { type: 'policy', code, tools: ['run_shell'], message: '막음' } }));
+    handlers.push(forbid('tool_call_blocked'), forbid('tool_not_allowed'));
+    const ask = () => streamChat({ baseUrl: url, model: 'm', idleTimeoutMs: 2000 }, [{ role: 'user', content: 'hi' }], [], {});
+    await assert.rejects(ask(), (e: unknown) => {
+      assert.ok(e instanceof LlmError);
+      assert.deepEqual([e.status, e.blockedCalls, e.partial], [403, ['run_shell'], '']);
+      assert.match(e.message, /^서버가 정책에 따라 모델의 답을 막았습니다: 막음/);
+      return true;
+    });
+    await assert.rejects(ask(), (e: unknown) => e instanceof LlmError && e.status === 403 && e.blockedCalls === undefined);
+  });
+
   it('429를 받으면 Retry-After만큼 기다렸다가 다시 시도한다', async () => {
     handlers.push((_req, res) => res.writeHead(429, { 'Retry-After': '0', 'x-ratelimit-remaining-requests': '0' }).end('slow down'));
     handlers.push((_req, res) => sse(res, [{ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }]));

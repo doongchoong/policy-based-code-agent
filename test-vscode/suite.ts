@@ -1484,6 +1484,53 @@ export async function run(): Promise<void> {
     assert.equal(fs.readFileSync(p('auto-b.txt'), 'utf8'), 'bbb\n');
   });
 
+  await test("작업 모드 '자동': 삭제·이름 바꾸기를 바로 적용한다. 읽기 전용 파일은 제안으로 남기고, 되돌리기는 이미 적용한 것이라 건드리지 않는다", async () => {
+    fs.writeFileSync(p('auto-del.txt'), 'gone\n');
+    fs.writeFileSync(p('auto-mv.txt'), 'move\n');
+    fs.writeFileSync(p('auto-del-lock.txt'), 'keep\n');
+    fs.chmodSync(p('auto-del-lock.txt'), 0o444);
+    await api.provider.newChat();
+    try {
+      queue.push(
+        {
+          calls: [
+            ['delete_file', { path: 'auto-del.txt' }],
+            ['rename_file', { from: 'auto-mv.txt', to: 'auto-moved/auto-mv2.txt' }],
+            ['delete_file', { path: 'auto-del-lock.txt' }],
+          ],
+        },
+        { text: '끝' },
+      );
+      await send('정리해줘');
+      const [del, ren, locked] = toolResults();
+      assert.match(del, /^\{"status":"deleted","path":"auto-del\.txt"\}/);
+      assert.match(ren, /^\{"status":"renamed","from":"auto-mv\.txt","to":"auto-moved\/auto-mv2\.txt"\}/);
+      assert.match(locked, /^\{"status":"proposed","action":"delete"/);
+      assert.match(locked, /자동 모드지만 바로 적용하지 못했습니다: 읽기 전용 파일이라 지우지 않았습니다/);
+      assert.ok(!fs.existsSync(p('auto-del.txt')), '바로 지움');
+      assert.ok(!fs.existsSync(p('auto-mv.txt')));
+      assert.equal(fs.readFileSync(p('auto-moved/auto-mv2.txt'), 'utf8'), 'move\n', '바로 옮김');
+      assert.ok(fs.existsSync(p('auto-del-lock.txt')), '읽기 전용은 그대로');
+      const view = (rel: string) => api.changes.list().find((c) => c.rel === rel);
+      assert.deepEqual(
+        ['auto-del.txt', 'auto-mv.txt', 'auto-del-lock.txt'].map((r) => view(r)?.status),
+        ['applied', 'applied', 'pending'],
+      );
+      const card = posted.find((m) => m.type === 'toolEnd' && m.diff?.path === 'auto-del.txt')?.diff;
+      assert.deepEqual([card?.deleted, card?.pending], [true, undefined], '화면 카드는 지움(제안 아님)');
+
+      posted.length = 0;
+      await hostCall({ type: 'rewind', turn: 0 });
+      assert.ok(!fs.existsSync(p('auto-del.txt')) && fs.existsSync(p('auto-moved/auto-mv2.txt')), '이미 적용한 것은 되돌리지 않는다');
+      const notice = posted.filter((m) => m.type === 'notice').map((m) => m.text).join('\n');
+      assert.match(notice, /이미 적용한 삭제라 되돌리지 않았습니다\(휴지통이나 로컬 기록에서 되살리세요\)/);
+      assert.match(notice, /이미 적용한 이름 바꾸기라 되돌리지 않았습니다\(이름을 직접 되돌리세요\)/);
+    } finally {
+      fs.chmodSync(p('auto-del-lock.txt'), 0o644);
+      api.changes.clear();
+    }
+  });
+
   await test("작업 모드 '자동': 읽기 전용 파일은 체크아웃된 것을 알아채고 버튼 없이 이어 간다", async () => {
     fs.writeFileSync(p('auto-lock.txt'), 'lock\n');
     fs.chmodSync(p('auto-lock.txt'), 0o444);
@@ -1681,7 +1728,7 @@ export async function run(): Promise<void> {
     assert.doesNotMatch(notice, /되돌리지 않은 파일/);
   });
 
-  await test('실행 권한: 원격 설정이 켠 작업만 돌리고, 도구가 없는 작업은 빼며, 자동 모드면 묻고, 저장하지 않은 수정은 \'저장하고 실행\'으로 묻는다', async () => {
+  await test('실행 권한: 원격 설정이 켠 작업만 돌리고, 도구가 없는 작업은 빼며, 자동 모드는 묻지 않고, confirm always면 묻고, 저장하지 않은 수정은 \'저장하고 실행\'으로 묻는다', async () => {
     fs.writeFileSync(p('run-a.txt'), 'run\n');
     // 앞 시험들이 저장하지 않고 남긴 수정이 있으면 run_task가 '저장하고 실행'으로 묻는다(그것도 규칙이다). 여기서는 비우고 시작한다.
     api.changes.clear();
@@ -1722,12 +1769,20 @@ export async function run(): Promise<void> {
       assert.equal(fs.readFileSync(p('run-a.txt'), 'utf8'), 'RUN\n', '디스크에 저장됨');
       assert.ok(!(await vscode.workspace.openTextDocument(p('run-a.txt'))).isDirty, '편집기도 저장된 상태');
 
-      // 자동 모드: 매번 묻는다. 건너뛰면 돌리지 않고, 실행을 누르면 돈다.
+      // 자동 모드: 고치고 저장하고 돌리는 것까지 맡긴 모드라 묻지 않는다.
       await settingsG.update('editMode', 'auto', vscode.ConfigurationTarget.Global);
       await new Promise((r) => setTimeout(r, 300));
+      queue.push({ calls: [['run_task', { name: 'hello' }]] }, { text: '끝' });
+      await send('자동으로 돌려줘');
+      assert.ok(!posted.some((m) => m.type === 'runConfirm'), '자동 모드는 묻지 않음');
+      assert.match(toolResults()[0], /run-ok/);
+
+      // 서버가 confirm: always를 주면 자동 모드라도 매번 묻는다. 건너뛰면 돌리지 않고, 실행을 누르면 돈다.
+      configExtra = { exec: { ...configExtra.exec, confirm: 'always' } };
+      await api.provider.newChat();
       answers.push('skip', 'run');
       queue.push({ calls: [['run_task', { name: 'hello' }]] }, { calls: [['run_task', { name: 'hello' }]] }, { text: '끝' });
-      await send('자동으로 돌려줘');
+      await send('정책대로 돌려줘');
       const asked = posted.filter((m) => m.type === 'runConfirm');
       assert.equal(asked.length, 2, JSON.stringify({ results: toolResults(), mode: posted.filter((m) => m.type === 'editMode').at(-1) }));
       assert.deepEqual([asked[0].title, asked[0].command], ['작업 hello', 'echo run-ok']);

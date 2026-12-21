@@ -521,8 +521,9 @@
     load_skill: { icon: 'book', label: '스킬 읽기', target: (a) => a.name ?? '' },
     edit_file: { icon: 'pencil', label: '수정', target: (a) => a.path ?? '' },
     write_file: { icon: 'filePlus', label: '새로 쓰기', target: (a) => a.path ?? '' },
-    delete_file: { icon: 'trash', label: '삭제 제안', target: (a) => a.path ?? '' },
-    rename_file: { icon: 'move', label: '이름 바꾸기 제안', target: (a) => `${a.from ?? ''} → ${a.to ?? ''}` },
+    // 자동 모드는 바로 지우고 옮긴다. 제안으로 쌓였으면 끝날 때 '… 제안'으로 바꾼다(PROPOSED_LABEL).
+    delete_file: { icon: 'trash', label: '삭제', target: (a) => a.path ?? '' },
+    rename_file: { icon: 'move', label: '이름 바꾸기', target: (a) => `${a.from ?? ''} → ${a.to ?? ''}` },
     get_problems: { icon: 'warn', label: '문제 확인', target: (a) => a.path || '전체' },
     find_symbol: { icon: 'symbol', label: '심볼 찾기', target: (a) => a.query ?? '' },
     file_outline: { icon: 'list', label: '파일 개요', target: (a) => a.path ?? '' },
@@ -564,6 +565,7 @@
       target: (/** @type {any} */ a) => String(Object.values(a).find((v) => typeof v === 'string') ?? ''),
     };
     const step = /** @type {HTMLDetailsElement} */ (el('details', 'ca-step ca-running'));
+    step.dataset.tool = m.name;
     const summary = el('summary');
     const state = el('span', 'ca-step-state');
     state.append(el('span', 'ca-spinner'));
@@ -609,6 +611,18 @@
     }
   }
 
+  /** 삭제·이름 바꾸기가 제안으로 쌓였을 때(자동 모드가 아니거나 읽기 전용) 단계 이름. 다른 툴은 바꾸지 않는다. */
+  const PROPOSED_LABEL = { delete_file: '삭제 제안', rename_file: '이름 바꾸기 제안' };
+
+  /**
+   * @param {string} tool
+   * @param {string} result
+   */
+  function proposedLabel(tool, result) {
+    const label = PROPOSED_LABEL[/** @type {'delete_file'|'rename_file'} */ (tool)];
+    return label && parseArgs(result.split('\n')[0]).status === 'proposed' ? label : undefined;
+  }
+
   /** @param {{id: string, result: string, isError: boolean, diff?: any}} m */
   function endStep(m) {
     const step = steps.get(m.id);
@@ -620,6 +634,9 @@
     const detail = /** @type {HTMLElement} */ (step.querySelector('.ca-step-detail'));
     detail.append(el('div', 'ca-step-caption', m.isError ? '오류' : '결과'), el('pre', undefined, m.result));
     if (m.isError) step.title = m.result.split('\n')[0];
+    const proposed = m.isError ? undefined : proposedLabel(step.dataset.tool ?? '', m.result);
+    const label = step.querySelector('.ca-step-label');
+    if (proposed && label) label.textContent = proposed;
     const d = m.diff;
     // 이름 바꾸기 제안은 줄이 없어 카드를 그리지 않는다(단계 줄에 옛 경로 → 새 경로가 보임).
     if (!m.isError && d && Array.isArray(d.hunks) && d.hunks.length) {
@@ -1029,7 +1046,7 @@
   const EDIT_MODE_INFO = {
     suggest: { name: '제안만', icon: 'list', desc: '파일은 그대로 두고 고칠 내용을 변경 세트에 제안으로 쌓습니다. 보고 적용하세요.' },
     review: { name: '검토', icon: 'pencil', desc: '편집기에 반영하고 저장은 직접 합니다. 읽기 전용 파일은 체크아웃한 뒤 계속을 누릅니다.' },
-    auto: { name: '자동', icon: 'bolt', desc: '편집기에 반영하고 바로 저장합니다. 체크아웃하면 알아채고 이어 갑니다.' },
+    auto: { name: '자동', icon: 'bolt', desc: '편집기에 반영하고 바로 저장합니다. 삭제·이름 바꾸기도 바로 하고, 실행도 묻지 않습니다. 체크아웃하면 알아채고 이어 갑니다.' },
   };
   /** @type {{mode: string, chosen: string, forced?: string, max?: string, editable?: boolean} | null} */
   let editMode = null;

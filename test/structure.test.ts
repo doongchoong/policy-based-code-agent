@@ -254,7 +254,17 @@ test('UsageMeter: 사용량 반영·정리·새 대화 권유·한도에 닿으�
   await m.beforeRequest();
 });
 
-import { afterCheckout, checkoutOutcome, checkoutWatch, decideCreate, decideEdit, EDIT_MODES, saveAfterApply, stacksAsSuggestion } from '../src/core/policy/edit';
+import {
+  afterCheckout,
+  applyFileOpNow,
+  checkoutOutcome,
+  checkoutWatch,
+  decideCreate,
+  decideEdit,
+  EDIT_MODES,
+  saveAfterApply,
+  stacksAsSuggestion,
+} from '../src/core/policy/edit';
 
 test('작업 모드 결정 표: 있는 파일을 고치기 전', () => {
   // [모드, 쓰기 가능, 제안으로만 받기] → 할 일
@@ -282,6 +292,7 @@ test('작업 모드 결정 표: 체크아웃을 기다린 뒤·새 파일·저�
   assert.equal(afterCheckout('auto', false), 'pending');
   assert.deepEqual(EDIT_MODES.map(decideCreate), ['suggest', 'create', 'create']);
   assert.deepEqual(EDIT_MODES.map(saveAfterApply), [false, false, true]);
+  assert.deepEqual(EDIT_MODES.map(applyFileOpNow), [false, false, true], '삭제·이름 바꾸기는 자동 모드만 바로 적용');
   assert.equal(stacksAsSuggestion(true, 'review'), true, "'제안만'으로 쌓은 제안에 이으면 그대로 제안");
   assert.equal(stacksAsSuggestion(undefined, 'suggest'), true);
   assert.equal(stacksAsSuggestion(false, 'auto'), false);

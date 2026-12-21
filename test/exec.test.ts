@@ -29,17 +29,20 @@ const signal = new AbortController().signal;
 const node = JSON.stringify(process.execPath);
 
 describe('실행 권한 판단', () => {
-  it('실행 확인: 검토·제안만은 묻지 않고, 자동·모델이 쓴 명령·confirm always는 묻는다', () => {
+  it('실행 확인: 자동은 모델이 쓴 명령까지 묻지 않고, 검토·제안만은 명령만 묻고, confirm always는 늘 묻는다', () => {
     const table: Array<[Parameters<typeof needsRunConfirm>, boolean]> = [
       [['task', 'suggest'], false],
       [['task', 'review'], false],
-      [['task', 'auto'], true],
+      [['task', 'auto'], false],
       [['mcp', 'review'], false],
-      [['mcp', 'auto'], true],
+      [['mcp', 'auto'], false],
       [['command', 'suggest'], true],
       [['command', 'review'], true],
+      [['command', 'auto'], false],
       [['task', 'review', 'always'], true],
       [['mcp', 'suggest', 'always'], true],
+      [['task', 'auto', 'always'], true],
+      [['command', 'auto', 'always'], true],
     ];
     for (const [args, want] of table) assert.equal(needsRunConfirm(...args), want, JSON.stringify(args));
   });
@@ -354,17 +357,23 @@ describe('run_task 툴', () => {
     await assert.rejects(tool.run({ name: 'deploy' }, signal), /없는 작업입니다: deploy/);
   });
 
-  it('자동 모드·confirm always면 묻고, 건너뛰거나 답이 없으면 돌리지 않는다', async () => {
-    const auto = setup(tasks(), { mode: 'auto', answers: ['skip', 'timeout', 'run'] });
-    assert.match((await auto.tool.run({ name: 'test' }, signal)) as string, /"status":"not_run","reason":"declined"/);
-    assert.match((await auto.tool.run({ name: 'test' }, signal)) as string, /"reason":"no_answer"/);
+  it('자동 모드는 묻지 않고 돌린다', async () => {
+    const auto = setup(tasks(), { mode: 'auto' });
     assert.match((await auto.tool.run({ name: 'test' }, signal)) as string, /"status":"passed"/);
-    assert.equal(auto.ran.length, 1);
-    assert.deepEqual([auto.asked[0].title, auto.asked[0].command], ['작업 test', 'mvn -q test']);
-    assert.match(auto.asked[0].reason, /자동 모드/);
-    const always = setup(tasks({ confirm: 'always' }), { mode: 'suggest', answers: ['run'] });
-    await always.tool.run({ name: 'test' }, signal);
+    assert.deepEqual([auto.asked.length, auto.ran.length], [0, 1]);
+  });
+
+  it('confirm always면 자동 모드라도 묻고, 건너뛰거나 답이 없으면 돌리지 않는다', async () => {
+    const always = setup(tasks({ confirm: 'always' }), { mode: 'auto', answers: ['skip', 'timeout', 'run'] });
+    assert.match((await always.tool.run({ name: 'test' }, signal)) as string, /"status":"not_run","reason":"declined"/);
+    assert.match((await always.tool.run({ name: 'test' }, signal)) as string, /"reason":"no_answer"/);
+    assert.match((await always.tool.run({ name: 'test' }, signal)) as string, /"status":"passed"/);
+    assert.equal(always.ran.length, 1);
+    assert.deepEqual([always.asked[0].title, always.asked[0].command], ['작업 test', 'mvn -q test']);
     assert.match(always.asked[0].reason, /조직 정책/);
+    const suggest = setup(tasks({ confirm: 'always' }), { mode: 'suggest', answers: ['run'] });
+    await suggest.tool.run({ name: 'test' }, signal);
+    assert.match(suggest.asked[0].reason, /조직 정책/);
   });
 
   it('모델이 고치고 저장하지 않은 파일이 있으면 검토 모드라도 \'저장하고 실행\'으로 묻고, 실행이면 카드의 파일만 저장하고 돌린다', async () => {
@@ -390,7 +399,7 @@ describe('run_task 툴', () => {
     assert.equal(fail.ran.length, 0);
 
     const savedB: ChangeView = { rel: 'src/B.java', status: 'applied', isNew: false, kind: 'edit', saved: true };
-    const late = setup(tasks(), {
+    const late = setup(tasks({ confirm: 'always' }), {
       mode: 'auto',
       changes: [savedB],
       answers: ['run'],
@@ -430,7 +439,7 @@ describe('run_task 툴', () => {
     assert.equal(notices.length, 1);
   });
 
-  it('명령 단계: 허용한 프로그램만, 셸 기호 없이, 모드와 상관없이 매번 묻는다. 작업 폴더는 워크스페이스 안만', async () => {
+  it('명령 단계: 허용한 프로그램만, 셸 기호 없이, 제안만·검토 모드면 매번 묻는다. 작업 폴더는 워크스페이스 안만', async () => {
     const exec: ExecPolicy = { level: 'command', tasks: [], allow: ['make', 'ctest'], timeoutSec: 60 };
     const { tool, asked, ran } = setup(exec, { mode: 'suggest', answers: ['run'] });
     assert.match(tool.description, /부를 수 있는 프로그램: make, ctest/);
@@ -446,6 +455,10 @@ describe('run_task 툴', () => {
     const missing = setup(exec, { mode: 'review', answers: ['run'], find: () => undefined });
     await assert.rejects(missing.tool.run({ command: 'make' }, signal), /도구를 찾지 못해/);
     assert.equal(missing.asked.length, 0, '도구가 없으면 묻지 않는다');
+    const auto = setup(exec, { mode: 'auto' });
+    assert.match((await auto.tool.run({ command: 'make test' }, signal)) as string, /"status":"passed"/);
+    assert.deepEqual([auto.asked.length, auto.ran.length], [0, 1], '자동 모드는 모델이 쓴 명령도 묻지 않는다');
+    await assert.rejects(auto.tool.run({ command: 'rm -rf build' }, signal), /허용하지 않은 프로그램입니다: rm/, '허용 목록과 셸 기호 검사는 그대로');
   });
 
   it('시험 실행 MCP 툴: run_task와 같은 기준으로 묻고, 건너뛰면 서버를 부르지 않는다', async () => {
@@ -454,15 +467,16 @@ describe('run_task 툴', () => {
     const asked: RunRequest[] = [];
     let mode: EditMode = 'review';
     const answers: RunAnswer[] = ['skip', 'run'];
-    const wrapped = withRunConfirm(mcp, '원격 테스트', {
-      confirm: { ask: async (r) => (asked.push(r), answers.shift() ?? 'skip') },
-      mode: () => mode,
-      policy: undefined,
-    });
-    assert.equal(await wrapped.run({ suite: 'order' }, signal), 'called 1');
+    const wrap = (policy: ExecPolicy['confirm']) =>
+      withRunConfirm(mcp, '원격 테스트', { confirm: { ask: async (r) => (asked.push(r), answers.shift() ?? 'skip') }, mode: () => mode, policy });
+    const plain = wrap(undefined);
+    assert.equal(await plain.run({ suite: 'order' }, signal), 'called 1');
     mode = 'auto';
-    assert.match((await wrapped.run({ suite: 'order' }, signal)) as string, /declined/);
-    assert.equal(await wrapped.run({ suite: 'order' }, signal), 'called 2');
+    assert.equal(await plain.run({ suite: 'order' }, signal), 'called 2');
+    assert.equal(asked.length, 0, '검토·자동 모드는 묻지 않는다');
+    const always = wrap('always');
+    assert.match((await always.run({ suite: 'order' }, signal)) as string, /declined/);
+    assert.equal(await always.run({ suite: 'order' }, signal), 'called 3');
     assert.deepEqual([asked.length, asked[0].title, asked[0].command], [2, '원격 테스트', '{"suite":"order"}']);
   });
 });

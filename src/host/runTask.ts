@@ -39,10 +39,9 @@ export interface RunToolContext {
 }
 
 /** 확인을 묻는 까닭(카드에 보인다) */
-function confirmReason(kind: RunKind, confirm: ExecPolicy['confirm']): string {
-  if (confirm === 'always') return '조직 정책이 실행마다 확인하게 했습니다.';
-  if (kind === 'command') return '모델이 쓴 명령이라 실행마다 확인합니다.';
-  return '자동 모드라 모델이 저장한 코드로 돕니다. 실행마다 확인합니다.';
+function confirmReason(confirm: ExecPolicy['confirm']): string {
+  // 묻는 때는 둘뿐이다: 정책이 confirm: always일 때, 제안만·검토 모드에서 모델이 쓴 명령일 때(needsRunConfirm).
+  return confirm === 'always' ? '조직 정책이 실행마다 확인하게 했습니다.' : '모델이 쓴 명령이라 실행마다 확인합니다(자동 모드는 묻지 않습니다).';
 }
 
 const SAVE_REASON = '모델이 고치고 저장하지 않은 파일이 있습니다. 디스크의 파일로 돌기 때문에 저장해야 들어갑니다. 수정을 확인하세요.';
@@ -116,7 +115,7 @@ function commandTool(ctx: RunToolContext): Tool {
     description:
       `개발자 PC에서 명령 한 줄을 돌린다. 부를 수 있는 프로그램: ${allow.join(', ')}. ` +
       '셸을 거치지 않으므로 셸 기호(| & ; < > $ ` ( ) 등)와 이어 붙이기는 쓸 수 없다. 빈칸이 든 인자는 따옴표로 묶는다. ' +
-      `개발자가 실행마다 확인한다. ${COMMON}`,
+      `작업 모드나 정책에 따라 개발자가 실행 전에 확인한다. ${COMMON}`,
     parameters: {
       type: 'object',
       properties: {
@@ -189,9 +188,10 @@ async function runOne(
 
   // 테스트는 디스크의 파일로 돈다. 모델이 고치고 저장하지 않은 파일이 있으면, 묻지 않아도 되는 때라도 '저장하고 실행'으로 묻는다.
   // 개발자가 저장을 누르는 것이 검토를 마친 표시라서(검토 모드), 모델이 혼자 저장하고 돌리지는 않는다.
+  // 자동 모드에서 이런 파일은 개발자가 저장하지 않은 변경이 있던 파일뿐이다(그 파일은 저장하지 않으므로).
   const unsaved = unsavedEdits(ctx);
   if (unsaved.length || needsRunConfirm(kind, ctx.mode(), ctx.exec.confirm)) {
-    const reason = unsaved.length ? SAVE_REASON : confirmReason(kind, ctx.exec.confirm);
+    const reason = unsaved.length ? SAVE_REASON : confirmReason(ctx.exec.confirm);
     const answer = await ctx.confirm.ask(
       { title, command: shown, ...(cwdRel ? { cwd: cwdRel } : {}), reason, ...(unsaved.length ? { save: unsaved } : {}) },
       signal,
@@ -252,7 +252,7 @@ export function withRunConfirm(
     async run(args, signal) {
       if (needsRunConfirm('mcp', opts.mode(), opts.policy)) {
         const shown = JSON.stringify(args);
-        const answer = await opts.confirm.ask({ title: label, command: shown, reason: confirmReason('mcp', opts.policy) }, signal);
+        const answer = await opts.confirm.ask({ title: label, command: shown, reason: confirmReason(opts.policy) }, signal);
         if (answer !== 'run') return declined(answer);
       }
       return tool.run(args, signal);

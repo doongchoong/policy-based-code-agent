@@ -9,6 +9,7 @@ import {
 } from './types';
 import type { FileDiff } from './diff';
 import { compactTurn, fallbackSummary, findSummary, OUTPUT_LABEL, splitSummary, SummaryFilter, type TurnSummary } from './compress';
+import { LlmError } from './llm';
 import { trimOldToolResults, type TrimResult } from './trim';
 
 /** 툴 결과 중 화면에만 보여 줄 것. 모델에게는 보내지 않는다. */
@@ -130,8 +131,12 @@ export function unknownToolsNote(calls: readonly ToolCall[], byName: ReadonlyMap
   return `없는 툴입니다: ${names}. 실행하지 않았습니다. ${usable.length ? `쓸 수 있는 툴: ${usable.join(', ')}` : '이 대화에서는 툴을 쓸 수 없습니다. 글로만 답하세요.'}`;
 }
 
+/** 한 질문에서 프록시가 모델의 답을 막아도 다시 물어보는 횟수. 넘으면 그 질문을 오류로 끝낸다. */
+export const MAX_BLOCKED_REPLIES = 2;
+
 /**
  * 모델이 없는 툴만 불렀을 때, 다음 요청 한 번에만 덧붙일 두 메시지(그 응답 + 안내).
+ * 프록시가 정책 밖 툴 호출이 든 답을 막았을 때도 같은 안내를 쓴다(모델에게는 그런 툴이 없는 것과 같다).
  * 그 응답은 tool_calls 없이 글로만 남기고, 안내는 user 메시지로 준다. 기록에는 넣지 않으므로
  * 질문 경계(user 메시지)가 그대로이고, 요청 앞부분이 같아 서버 캐시도 맞는다.
  */
@@ -223,6 +228,7 @@ export class Agent {
     const end = (r: RunOutcome): RunOutcome => (outcome = r);
     // 모델이 없는 툴만 불렀을 때 다음 요청 한 번에만 붙이는 안내. 기록에는 남기지 않는다(unknownCallsNudge).
     let nudge: ChatMessage[] = [];
+    let blockedReplies = 0;
 
     try {
       for (let i = 0; i < o.maxIterations; i++) {
@@ -239,7 +245,29 @@ export class Agent {
               },
             }
           : ev;
-        const res = await o.chat(nudge.length ? [...this.messages, ...nudge] : this.messages, specs, cb, o.signal);
+        let res: CompletionResult;
+        try {
+          res = await o.chat(nudge.length ? [...this.messages, ...nudge] : this.messages, specs, cb, o.signal);
+        } catch (e) {
+          // 프록시가 모델의 답을 막았다(정책 밖 툴 호출). 모델에게는 없는 툴을 부른 것과 똑같이 알리고 다시 묻는다.
+          // 같은 질문에서 거듭 막히면(주입된 지시를 따르는 중일 수 있음) 멈추고 오류로 알린다.
+          if (!(e instanceof LlmError) || !e.blockedCalls || ++blockedReplies > MAX_BLOCKED_REPLIES) throw e;
+          if (filter) {
+            const rest = filter.end();
+            if (rest) ev.onDelta?.(rest);
+          }
+          ev.onTurnEnd?.(e.partial ?? '', undefined);
+          const stamp = Date.now().toString(36);
+          const names = e.blockedCalls.length ? e.blockedCalls : ['(이름을 알 수 없는 툴)'];
+          const calls: ToolCall[] = names.map((name, k) => ({ id: `blocked_${stamp}_${k}`, type: 'function', function: { name, arguments: '{}' } }));
+          const note = unknownToolsNote(calls, byName);
+          for (const call of calls) {
+            ev.onToolStart?.(call);
+            ev.onToolEnd?.(call, `오류: ${note}`, true);
+          }
+          nudge = unknownCallsNudge(e.partial ?? '', calls, note);
+          continue;
+        }
         nudge = [];
         if (filter) {
           const rest = filter.end();

@@ -14,7 +14,9 @@
 // 할 수 있는 일:
 //   /config가 allowedTools(할 수 있는 일 목록)를 준다. 확장은 목록에 있는 툴만 모델에게 준다.
 //   LLM 요청은 프록시처럼 검사한다: 툴 목록이나 지난 툴 호출에 목록 밖 툴이 있으면 403으로 막는다(확장을 고쳐 툴을 더해도 막힘).
-//   POLICY=off면 이 검사를 건너뛴다. 앞에 정책을 검사하는 게이트웨이가 있을 때 쓴다(server-sample/README.md).
+//   UPSTREAM 모델의 답도 검사한다: 목록 밖 툴 호출이 있으면 확장에 넘기지 않고 끊는다(서버 규격 7장 5번).
+//   각본 모델은 요청의 툴 목록 안에서만 부르므로 걸릴 일이 없다.
+//   POLICY=off면 이 검사들을 건너뛴다. 앞에 정책을 검사하는 게이트웨이가 있을 때 쓴다(server-sample/README.md).
 // 기본 포트 4000(PORT 환경 변수로 바꿈)
 import http from 'node:http';
 
@@ -229,7 +231,174 @@ function handleMcp(req, body) {
   return fail(-32601, `지원하지 않는 메서드: ${msg.method}`);
 }
 
-/** LLM 요청을 UPSTREAM으로 넘긴다. 확장이 보낸 인증·세션 헤더를 그대로 붙이고, 응답은 흘려보낸다. */
+// ───────────── 모델의 답 검사(서버 규격 7장 5번) ─────────────
+// server-sample/gateway.py의 CallNames, relay_stream과 같은 규칙이다.
+
+const TOOL_CALL_BLOCKED = 'tool_call_blocked';
+
+/**
+ * 모델의 답에 든 툴 호출 이름을 확장과 같은 규칙으로 모은다(src/core/sse.ts의 CompletionAccumulator).
+ * index로 호출을 가리고, 없으면 id로, id도 없으면 바로 앞 호출의 이어지는 조각으로 본다.
+ * 이름 조각은 앞 조각과 다를 때만 이어 붙인다. 확장이 보지 않는 choices[1] 이후도 같이 검사한다(더 엄격하게).
+ */
+class CallNames {
+  constructor() {
+    /** @type {Map<number, Map<unknown, {id: string, name: string}>>} */
+    this.choices = new Map();
+    this.invalid = false;
+    this.deltas = 0;
+  }
+
+  push(chunk) {
+    if (!chunk || typeof chunk !== 'object') return;
+    let choices = chunk.choices;
+    if (choices && typeof choices === 'object' && !Array.isArray(choices)) choices = [choices['0']];
+    if (!Array.isArray(choices)) return;
+    choices.forEach((choice, n) => {
+      if (!choice || typeof choice !== 'object') return;
+      const delta = choice.delta ?? choice.message;
+      if (delta && typeof delta === 'object' && Array.isArray(delta.tool_calls)) {
+        if (!this.choices.has(n)) this.choices.set(n, new Map());
+        this.calls(this.choices.get(n), delta.tool_calls);
+      }
+    });
+  }
+
+  calls(calls, deltas) {
+    const length = () => Math.max(-1, ...[...calls.keys()].filter((k) => Number.isInteger(k))) + 1;
+    for (const tc of deltas) {
+      if (!tc || typeof tc !== 'object') continue;
+      this.deltas++;
+      let key;
+      if (typeof tc.index === 'number' && tc.index >= 0) key = Number.isInteger(tc.index) ? tc.index : `frac:${tc.index}`;
+      else {
+        key = -1;
+        if (typeof tc.id === 'string' && tc.id) {
+          for (let k = 0; k < length(); k++) {
+            if (calls.get(k)?.id === tc.id) {
+              key = k;
+              break;
+            }
+          }
+          if (key === -1) key = length();
+        } else key = length() - 1;
+        if (key === -1) key = length();
+      }
+      if (!calls.has(key)) calls.set(key, { id: '', name: '' });
+      const slot = calls.get(key);
+      if (typeof tc.id === 'string' && tc.id) slot.id = tc.id;
+      const name = tc.function && typeof tc.function === 'object' ? tc.function.name : undefined;
+      if (name === undefined || name === null || name === '' || name === 0 || name === false) continue;
+      if (typeof name !== 'string') {
+        this.invalid = true; // 이름이 글이 아니면 정상적인 호출이 아니다
+        continue;
+      }
+      if (name !== slot.name) slot.name += name;
+    }
+  }
+
+  names() {
+    const out = new Set();
+    for (const calls of this.choices.values()) for (const c of calls.values()) if (c.name) out.add(c.name);
+    return [...out].sort();
+  }
+}
+
+/** 답의 툴 호출 가운데 할 수 있는 일 목록 밖인 것 */
+function responseBlocked(watch) {
+  const allowed = new Set(ALLOWED_TOOLS);
+  const blocked = watch.names().filter((n) => !allowed.has(n));
+  if (watch.invalid) blocked.push('(이름이 글이 아닌 호출)');
+  return blocked;
+}
+
+const blockedError = (blocked) => ({
+  error: {
+    type: 'policy',
+    code: TOOL_CALL_BLOCKED,
+    tools: blocked,
+    message: `허용되지 않은 툴(${blocked.join(', ')})을 부르려 했습니다. 질문을 바꿔 다시 보내세요.`,
+  },
+});
+
+/** SSE 이벤트 하나(줄 목록)의 data 값. 확장처럼 data: 줄만 모아 줄바꿈으로 잇는다. */
+function sseEventData(lines) {
+  const data = lines.filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, ''));
+  return data.length ? data.join('\n') : undefined;
+}
+
+/**
+ * SSE를 중계하며 검사한다. 글은 받는 대로 넘기고, 툴 호출 조각이 나온 뒤로는 답이 끝날 때까지 모아 둔다.
+ * 끝에서 툴 이름이 모두 목록 안이면 모은 것을 넘기고, 하나라도 밖이면 버리고 error 한 줄로 끝낸다.
+ */
+async function relayChecked(upstream, res) {
+  const watch = new CallNames();
+  const decoder = new TextDecoder();
+  /** @type {string[]} */
+  const held = [];
+  let holding = false;
+  let lastWrite = Date.now();
+  let buf = '';
+  let event = [];
+  const write = (text) => {
+    res.write(text);
+    lastWrite = Date.now();
+  };
+  const finish = (done) => {
+    const blocked = responseBlocked(watch);
+    if (blocked.length) {
+      console.log(`[mock] 모델의 답 차단(목록 밖 툴 호출): ${blocked.join(', ')}`);
+      write(`data: ${JSON.stringify(blockedError(blocked))}\n\ndata: [DONE]\n\n`);
+    } else write(held.join('') + done);
+    res.end();
+  };
+  /** 이벤트 하나를 처리한다. [DONE]이면 true */
+  const handle = (lines) => {
+    const raw = lines.map((l) => `${l}\n`).join('') + '\n';
+    const data = sseEventData(lines);
+    if (data === '[DONE]') {
+      finish(raw);
+      return true;
+    }
+    if (data !== undefined) {
+      let chunk;
+      try {
+        chunk = JSON.parse(data);
+      } catch {}
+      const seen = watch.deltas;
+      watch.push(chunk);
+      holding = holding || watch.deltas > seen; // 첫 툴 호출 조각부터 끝까지 모은다
+    }
+    if (holding) {
+      held.push(raw);
+      // 모으는 동안 확장의 '응답 없음' 시간 한도가 차지 않게 SSE 주석을 보낸다(확장은 읽지 않음).
+      if (Date.now() - lastWrite > 5000) write(':\n\n');
+    } else write(raw);
+    return false;
+  };
+  for await (const chunk of upstream.body) {
+    buf += decoder.decode(chunk, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).replace(/\r$/, '');
+      buf = buf.slice(nl + 1);
+      if (line !== '') {
+        event.push(line);
+        continue;
+      }
+      if (!event.length) continue;
+      const lines = event;
+      event = [];
+      if (handle(lines)) return;
+    }
+  }
+  buf += decoder.decode();
+  if (buf.replace(/\r$/, '')) event.push(buf.replace(/\r$/, ''));
+  if (event.length && handle(event)) return;
+  finish(''); // [DONE] 없이 끝난 답도 모아 둔 것을 검사한 뒤 넘긴다
+}
+
+/** LLM 요청을 UPSTREAM으로 넘긴다. 확장이 보낸 인증·세션 헤더를 그대로 붙이고, 모델의 답은 검사하며 흘려보낸다. */
 async function proxy(req, res, body) {
   const headers = { 'content-type': 'application/json' };
   for (const [k, v] of Object.entries(req.headers)) {
@@ -240,9 +409,29 @@ async function proxy(req, res, body) {
   upstream.headers.forEach((v, k) => {
     if (k === 'content-type' || k === 'retry-after' || k.startsWith('x-ratelimit-')) out[k] = v;
   });
+  const checking = !POLICY_OFF && upstream.ok && req.method === 'POST' && req.url === '/v1/chat/completions';
+  if (!checking) {
+    res.writeHead(upstream.status, out);
+    if (upstream.body) for await (const chunk of upstream.body) res.write(chunk);
+    return res.end();
+  }
+  if (!(upstream.headers.get('content-type') ?? '').includes('text/event-stream')) {
+    // 스트리밍이 아닌 답: 다 받아 보고, 막으면 헤더를 보내기 전이라 403으로.
+    const text = await upstream.text();
+    const watch = new CallNames();
+    try {
+      watch.push(JSON.parse(text));
+    } catch {}
+    const blocked = responseBlocked(watch);
+    if (blocked.length) {
+      console.log(`[mock] 모델의 답 차단(목록 밖 툴 호출): ${blocked.join(', ')}`);
+      return res.writeHead(403, { 'Content-Type': 'application/json' }).end(JSON.stringify(blockedError(blocked)));
+    }
+    res.writeHead(upstream.status, out);
+    return res.end(text);
+  }
   res.writeHead(upstream.status, out);
-  if (upstream.body) for await (const chunk of upstream.body) res.write(chunk);
-  res.end();
+  await relayChecked(upstream, res);
 }
 
 /** 대화 상태를 보고 다음 응답(text, call)을 정한다. */
@@ -411,5 +600,7 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, '127.0.0.1', () => {
-  console.log(`모의 서버: http://127.0.0.1:${PORT}  (모델 ${MODEL}${UPSTREAM ? `, LLM은 ${UPSTREAM}로 중계` : ', 각본 모델'})`);
+  // PORT=0이면 빈 포트를 고른다(시험에서 씀). 실제로 연 포트를 알린다.
+  const port = /** @type {import('node:net').AddressInfo} */ (server.address()).port;
+  console.log(`모의 서버: http://127.0.0.1:${port}  (모델 ${MODEL}${UPSTREAM ? `, LLM은 ${UPSTREAM}로 중계` : ', 각본 모델'})`);
 });

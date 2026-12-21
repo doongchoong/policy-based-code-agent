@@ -241,7 +241,9 @@ export function savedEdit<U>(c: AppliedEdit<U>): AppliedEdit<U> {
  */
 export function rewindSkip<U>(current: Change<U> | undefined, before: Change<U> | undefined, hasText: boolean): string | undefined {
   if (current && current.status === 'applied' && current.kind !== 'edit') {
-    return `개발자가 이미 적용한 ${KIND_NAME[current.kind]}라 되돌리지 않았습니다.`;
+    // 개발자가 적용했거나 자동 모드가 바로 적용한 것. 지운 파일은 IDE의 휴지통·로컬 기록에 있다.
+    const how = current.kind === 'delete' ? '휴지통이나 로컬 기록에서 되살리세요' : '이름을 직접 되돌리세요';
+    return `이미 적용한 ${KIND_NAME[current.kind]}라 되돌리지 않았습니다(${how}).`;
   }
   if (!hasText && current?.status === 'applied' && before?.status !== 'applied') {
     return '개발자가 이미 적용한 제안이라 되돌리지 않았습니다(편집기에서 되돌리세요).';

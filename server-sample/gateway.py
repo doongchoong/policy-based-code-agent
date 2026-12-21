@@ -5,7 +5,8 @@
   GET  /login, POST /login      포털: SSO로 로그인한 개발자에게 개인 토큰을 발급한다
   GET  /config                  C1 원격 설정: 팀의 JSON 파일을 그대로 돌려준다
   GET  /v1/models               L1 모델 목록: LiteLLM에 묻고 모델 크기를 붙인다
-  POST /v1/chat/completions     L2 모델 요청: 툴 이름을 정책과 맞춰 본 뒤 LiteLLM으로 넘기고 SSE를 흘려보낸다
+  POST /v1/chat/completions     L2 모델 요청: 툴 이름을 정책과 맞춰 본 뒤 LiteLLM으로 넘기고 SSE를 흘려보낸다.
+                                응답의 툴 호출도 정책과 맞춰 보고, 밖이면 확장에 넘기지 않는다
   GET  /skills, /skills/{name}  S1·S2 스킬: data/skills의 SKILL.md 가운데 팀에 허용한 것만
 
 규격은 docs/server-spec.md와 docs/server-api.md, 쓰는 법은 server-sample/README.md에 있다.
@@ -261,6 +262,100 @@ def tool_allowed(name: str, cfg: dict) -> bool:
     return True
 
 
+class CallNames:
+    """모델 응답의 툴 호출 이름을 확장과 같은 규칙으로 모은다(src/core/sse.ts의 CompletionAccumulator).
+
+    확장이 실제로 돌릴 이름과 어긋나면 검사를 비켜 갈 수 있으므로 모으는 규칙을 그대로 따른다:
+    index로 호출을 가리고, 없으면 id로, id도 없으면 바로 앞 호출의 이어지는 조각으로 본다.
+    이름 조각은 앞 조각과 다를 때만 이어 붙인다. 확장이 보지 않는 choices[1] 이후도 따로 모아 같이 검사한다(더 엄격하게).
+    """
+
+    def __init__(self) -> None:
+        self.choices: dict[int, dict] = {}
+        self.invalid = False
+        # 지금까지 본 툴 호출 조각 수(게이트웨이가 언제부터 모아 둘지 정할 때 쓴다)
+        self.deltas = 0
+
+    def push(self, chunk: object) -> None:
+        if not isinstance(chunk, dict):
+            return
+        choices = chunk.get('choices')
+        if isinstance(choices, dict):  # 확장(JS)의 choices?.[0]은 {"0": …} 모양도 읽는다
+            choices = [choices.get('0')]
+        if not isinstance(choices, list):
+            return
+        for n, choice in enumerate(choices):
+            if not isinstance(choice, dict):
+                continue
+            delta = choice.get('delta')
+            if delta is None:
+                delta = choice.get('message')
+            if isinstance(delta, dict) and isinstance(delta.get('tool_calls'), list):
+                self._calls(self.choices.setdefault(n, {}), delta['tool_calls'])
+
+    def _calls(self, calls: dict, deltas: list) -> None:
+        def length() -> int:
+            return max((k for k in calls if isinstance(k, int)), default=-1) + 1
+
+        for tc in deltas:
+            if not isinstance(tc, dict):
+                continue
+            self.deltas += 1
+            idx = tc.get('index')
+            if isinstance(idx, (int, float)) and not isinstance(idx, bool) and idx >= 0:
+                key: object = int(idx) if float(idx).is_integer() else ('frac', idx)
+            else:
+                tid = tc.get('id')
+                if isinstance(tid, str) and tid:
+                    key = next((k for k in range(length()) if k in calls and calls[k]['id'] == tid), -1)
+                else:
+                    key = length() - 1
+                if key == -1:
+                    key = length()
+            slot = calls.setdefault(key, {'id': '', 'name': ''})
+            if isinstance(tc.get('id'), str) and tc['id']:
+                slot['id'] = tc['id']
+            fn = tc.get('function')
+            name = fn.get('name') if isinstance(fn, dict) else None
+            if name in (None, '', 0, False):
+                continue
+            if not isinstance(name, str):
+                self.invalid = True  # 이름이 글이 아니면 정상적인 호출이 아니다
+                continue
+            if name != slot['name']:
+                slot['name'] += name
+
+    def names(self) -> list[str]:
+        return sorted({c['name'] for calls in self.choices.values() for c in calls.values() if c['name']})
+
+
+def sse_data(event: list[bytes]) -> str | None:
+    """SSE 이벤트 하나의 data 값. 확장(src/core/sse.ts의 sseData)처럼 data: 줄만 모아 줄바꿈으로 잇는다."""
+    data = []
+    for raw in event:
+        line = raw.decode('utf-8', 'replace').rstrip('\n').rstrip('\r')
+        if line.startswith('data:'):
+            value = line[5:]
+            data.append(value[1:] if value.startswith(' ') else value)
+    return '\n'.join(data) if data else None
+
+
+# 모델의 답을 막았다는 오류 코드. 요청을 막을 때(tool_not_allowed)와 달리 확장은 '없는 툴'로 모델에게 알리고 다시 묻는다.
+TOOL_CALL_BLOCKED = 'tool_call_blocked'
+
+
+def blocked_message(blocked: list[str]) -> str:
+    return f"허용되지 않은 툴({', '.join(blocked)})을 부르려 했습니다. 질문을 바꿔 다시 보내세요."
+
+
+def response_blocked(watch: CallNames, cfg: dict) -> list[str]:
+    """응답의 툴 호출 가운데 정책 밖인 것(서버 규격 7장 5번)."""
+    blocked = [n for n in watch.names() if not tool_allowed(n, cfg)]
+    if watch.invalid:
+        blocked.append('(이름이 글이 아닌 호출)')
+    return blocked
+
+
 def usage_of(line: bytes) -> dict | None:
     """SSE 한 줄(또는 JSON 응답)에서 usage."""
     text = line.decode('utf-8', 'replace').strip()
@@ -480,25 +575,102 @@ class Handler(BaseHTTPRequestHandler):
                     resp.status, raw, resp.getheader('Content-Type') or 'application/json', {'Retry-After': retry} if retry else None
                 )
 
-            self.started = True
-            self.send_response(resp.status)
-            self.send_header('Content-Type', resp.getheader('Content-Type') or 'application/json')
-            self.send_header('Cache-Control', 'no-cache')
-            self.end_headers()
-            usage = None
-            try:
-                while True:
-                    line = resp.readline()
-                    if not line:
-                        break
-                    self.wfile.write(line)
-                    if b'"usage"' in line:
-                        usage = usage_of(line) or usage
-            except (BrokenPipeError, ConnectionResetError):
-                record['disconnected'] = True
-            self.app.audit({**record, 'status': resp.status, 'usage': usage})
+            ctype = resp.getheader('Content-Type') or 'application/json'
+            if 'text/event-stream' not in ctype:
+                return self.relay_whole(resp, ctype, cfg, record)
+            self.relay_stream(resp, ctype, cfg, record)
         finally:
             conn.close()
+
+    def relay_whole(self, resp, ctype: str, cfg: dict, record: dict) -> None:
+        """스트리밍이 아닌 응답: 다 받아 툴 호출을 보고, 정책 밖이면 헤더를 보내기 전이라 403으로 막는다."""
+        raw = resp.read()
+        watch = CallNames()
+        try:
+            watch.push(json.loads(raw))
+        except ValueError:
+            pass
+        record['calls'] = watch.names()
+        blocked = response_blocked(watch, cfg)
+        if blocked:
+            self.app.audit({**record, 'status': 403, 'blocked_response': blocked})
+            return self.send_json(403, error('policy', blocked_message(blocked), code=TOOL_CALL_BLOCKED, tools=blocked))
+        self.app.audit({**record, 'status': resp.status, 'usage': usage_of(raw)})
+        self.send_bytes(resp.status, raw, ctype)
+
+    def relay_stream(self, resp, ctype: str, cfg: dict, record: dict) -> None:
+        """SSE 중계(서버 규격 7장 5번). 글은 바로 넘기고, 툴 호출 조각이 나온 뒤로는 응답 끝까지 모아 둔다.
+        끝에서 툴 이름이 모두 정책 안이면 모은 것을 그대로 넘기고, 하나라도 밖이면 버리고 error 한 줄로 끝낸다.
+        확장은 응답이 다 끝난 뒤에 툴을 돌리고, 중간에 error가 오면 그 응답을 통째로 버린다."""
+        self.started = True
+        self.send_response(resp.status)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Cache-Control', 'no-cache')
+        self.end_headers()
+        watch = CallNames()
+        held: list[bytes] = []
+        usage = None
+        last_write = time.monotonic()
+
+        def write(data: bytes) -> None:
+            nonlocal last_write
+            self.wfile.write(data)
+            self.wfile.flush()
+            last_write = time.monotonic()
+
+        def finish(done_event: list[bytes]) -> None:
+            record['calls'] = watch.names()
+            blocked = response_blocked(watch, cfg)
+            if blocked:
+                record['blocked_response'] = blocked
+                body = json.dumps(error('policy', blocked_message(blocked), code=TOOL_CALL_BLOCKED, tools=blocked), ensure_ascii=False)
+                write(f'data: {body}\n\ndata: [DONE]\n\n'.encode('utf-8'))
+                return
+            write(b''.join(held) + b''.join(done_event))
+
+        try:
+            holding = False
+            done = False
+            event: list[bytes] = []
+            while not done:
+                line = resp.readline()
+                if line:
+                    event.append(line)
+                    if line.strip(b'\r\n'):
+                        continue  # 빈 줄이 와야 이벤트 하나가 끝난다
+                elif not event:
+                    break
+                data = sse_data(event)
+                if data == '[DONE]':
+                    # 확장은 [DONE] 뒤를 읽지 않는다. 게이트웨이도 여기서 검사하고 끝낸다.
+                    finish(event)
+                    done = True
+                    break
+                if data is not None:
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        chunk = None
+                    seen = watch.deltas
+                    watch.push(chunk)
+                    if isinstance(chunk, dict) and isinstance(chunk.get('usage'), dict):
+                        usage = chunk['usage']
+                    holding = holding or watch.deltas > seen  # 첫 툴 호출 조각부터 끝까지 모은다
+                if holding:
+                    held.extend(event)
+                    # 모으는 동안 확장의 '응답 없음' 시간 한도가 차지 않게 SSE 주석을 보낸다(확장은 읽지 않음).
+                    if time.monotonic() - last_write > 5:
+                        write(b':\n\n')
+                else:
+                    write(b''.join(event))
+                event = []
+                if not line:
+                    break  # 끝에 빈 줄 없이 끊긴 이벤트까지 처리했다
+            if not done:
+                finish([])  # [DONE] 없이 끝난 응답도 모아 둔 것을 검사한 뒤 넘긴다
+        except (BrokenPipeError, ConnectionResetError):
+            record['disconnected'] = True
+        self.app.audit({**record, 'status': resp.status, 'usage': usage})
 
     # ---------- S1·S2 스킬 ----------
 
