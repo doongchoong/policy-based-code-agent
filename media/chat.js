@@ -44,8 +44,26 @@
   const headerActions = el('div', 'ca-header-actions');
   const diagnoseBtn = button('ca-icon-btn', undefined, 'pulse', '연결 확인');
   const newChatBtn = button('ca-icon-btn', undefined, 'plus', '새 대화');
-  headerActions.append(diagnoseBtn, newChatBtn);
+  // 더 보기: 자주 바꾸지 않는 것(대화 압축). 넣을 항목이 있어야 나타난다(호스트가 'compression'을 보내야).
+  const moreBtn = button('ca-icon-btn', undefined, 'more', '더 보기');
+  moreBtn.hidden = true;
+  moreBtn.setAttribute('aria-haspopup', 'menu');
+  moreBtn.setAttribute('aria-expanded', 'false');
+  headerActions.append(diagnoseBtn, newChatBtn, moreBtn);
   header.append(titleBtn, conn, headerActions);
+  const moreMenu = el('div', 'ca-mode-menu ca-more-menu');
+  moreMenu.hidden = true;
+  moreMenu.setAttribute('role', 'menu');
+  moreMenu.setAttribute('aria-label', '더 보기');
+  // 대화 압축 스위치(더 보기 메뉴 안). 누르면 바꾸고 메뉴는 열어 둔다(바뀐 상태를 바로 보이게).
+  const compressItem = /** @type {HTMLButtonElement} */ (el('button', 'ca-mode-item ca-compress-item'));
+  compressItem.type = 'button';
+  compressItem.setAttribute('role', 'menuitemcheckbox');
+  const compressDesc = el('span', 'ca-mode-item-desc');
+  const compressText = el('span', 'ca-mode-item-text');
+  compressText.append(el('span', 'ca-mode-item-name', '대화 압축'), compressDesc);
+  compressItem.append(compressText, el('span', 'ca-switch'));
+  moreMenu.append(compressItem);
 
   // 채팅 / 실행 기록 탭. 호스트가 'session'을 보내야 나타난다(실행 기록을 지원하는 호스트).
   const tabs = el('div', 'ca-tabs');
@@ -108,20 +126,15 @@
   const inputWrap = el('div', 'ca-input');
   const input = /** @type {HTMLTextAreaElement} */ (el('textarea'));
   input.rows = 1;
-  input.placeholder = '무엇을 찾아보거나 고칠까요?';
+  input.placeholder = '무엇을 찾아보거나 고칠까요? (Shift+Enter 줄바꿈)';
   input.setAttribute('aria-label', '메시지');
   const inputBar = el('div', 'ca-input-bar');
-  const hint = el('span', 'ca-hint', 'Enter 보내기 · Shift+Enter 줄바꿈');
+  // 왼쪽 단추들과 오른쪽(사용량·보내기) 사이를 띄운다.
+  const barGap = el('span', 'ca-bar-gap');
   const stopBtn = button('ca-stop', '중단', 'stop', '응답 중단');
   stopBtn.hidden = true;
   const sendBtn = button('ca-send', undefined, 'send', '보내기');
   sendBtn.disabled = true;
-  // 대화 압축 스위치. 호스트가 'compression'을 보내야 나타난다(지원하지 않는 호스트에서는 숨김).
-  const compressBtn = /** @type {HTMLButtonElement} */ (el('button', 'ca-compress'));
-  compressBtn.type = 'button';
-  compressBtn.setAttribute('role', 'switch');
-  compressBtn.hidden = true;
-  compressBtn.append(el('span', 'ca-switch'), el('span', 'ca-compress-label', '대화 압축'));
   // @ 파일 참조. 누르면 입력창에 @를 넣고 워크스페이스 파일 고르기 목록을 연다(업로드가 아니라 내용을 질문에 붙인다).
   const attachBtn = button('ca-attach', undefined, 'at', '파일 참조 (@)');
   // 컨텍스트 사용량: 지금 대화가 모델 컨텍스트를 몇 % 쓰는지. 호스트가 contextUsage를 보내야 나타난다.
@@ -164,7 +177,7 @@
   profileMenu.hidden = true;
   profileMenu.setAttribute('role', 'menu');
   profileMenu.setAttribute('aria-label', '업무 프로필');
-  inputBar.append(compressBtn, attachBtn, modeBtn, profileBtn, hint, ctxUsage, stopBtn, sendBtn);
+  inputBar.append(attachBtn, modeBtn, profileBtn, barGap, ctxUsage, stopBtn, sendBtn);
   // @ 고르기 목록(입력창 위에 뜬다)
   const picker = el('div', 'ca-picker');
   picker.hidden = true;
@@ -195,7 +208,7 @@
   const todoList = el('ul', 'ca-todo-list');
   todoBox.append(todoToggle, todoList);
 
-  app.replaceChildren(header, tabs, sessionsPanel, body, runView, changes, todoBox, composer);
+  app.replaceChildren(header, tabs, sessionsPanel, moreMenu, body, runView, changes, todoBox, composer);
 
   // ───────────── 상태 ─────────────
   const state = {
@@ -1040,15 +1053,35 @@
   }
 
   function renderCompression() {
-    compressBtn.hidden = false;
-    compressBtn.classList.toggle('ca-on', state.compression);
-    compressBtn.setAttribute('aria-checked', String(state.compression));
-    compressBtn.title = state.compression
-      ? '대화 압축 켜짐: 지난 턴은 질문과 요약만 보냅니다(답변 아래 "기억할 내용"). 누르면 끕니다.'
-      : '대화 압축 꺼짐: 질문마다 지난 대화를 모두 다시 보냅니다. 누르면 켭니다(다음 질문부터 적용).';
+    moreBtn.hidden = false;
+    compressItem.classList.toggle('ca-on', state.compression);
+    compressItem.setAttribute('aria-checked', String(state.compression));
+    compressDesc.textContent = state.compression
+      ? '켜짐: 지난 턴은 질문과 요약만 보냅니다(답변 아래 "기억할 내용"). 바꾸면 다음 질문부터 적용됩니다.'
+      : '꺼짐: 질문마다 지난 대화를 모두 다시 보냅니다. 켜면 대화가 길어져도 보내는 양이 적게 유지됩니다(다음 질문부터).';
   }
 
-  compressBtn.addEventListener('click', () => host.post({ type: 'setCompression', on: !state.compression }));
+  compressItem.addEventListener('click', () => host.post({ type: 'setCompression', on: !state.compression }));
+
+  // ───────────── 더 보기(머리줄) ─────────────
+  function closeMoreMenu() {
+    if (moreMenu.hidden) return;
+    moreMenu.hidden = true;
+    moreBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  moreBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!moreMenu.hidden) return closeMoreMenu();
+    closePicker();
+    closeModeMenu();
+    closeProfileMenu();
+    closeSessions(false);
+    moreMenu.style.top = `${header.offsetHeight + 2}px`;
+    moreMenu.hidden = false;
+    moreBtn.setAttribute('aria-expanded', 'true');
+    /** @type {HTMLButtonElement | null} */ (moreMenu.querySelector('.ca-mode-item'))?.focus();
+  });
 
   // ───────────── 작업 모드 ─────────────
   /** 모드 순서(뒤로 갈수록 개발자 확인 없이 더 많이 한다). 이름은 호스트(chatView.ts)와 같게 */
@@ -1121,13 +1154,14 @@
     if (!modeMenu.hidden) return closeModeMenu();
     closePicker();
     closeProfileMenu();
+    closeMoreMenu();
     fillModeMenu();
     modeMenu.hidden = false;
     modeBtn.setAttribute('aria-expanded', 'true');
     /** @type {HTMLButtonElement | null} */ (modeMenu.querySelector('.ca-current, .ca-mode-item:not(:disabled)'))?.focus();
   });
   /**
-   * 고르기 목록의 키: Esc로 닫고 버튼으로, 위아래 화살표로 항목을 옮긴다(작업 모드·업무 프로필).
+   * 고르기 목록의 키: Esc로 닫고 버튼으로, 위아래 화살표로 항목을 옮긴다(작업 모드·업무 프로필·더 보기).
    * @param {HTMLElement} menu
    * @param {HTMLButtonElement} btn
    * @param {() => void} close
@@ -1148,9 +1182,11 @@
     });
   }
   menuKeys(modeMenu, modeBtn, closeModeMenu);
+  menuKeys(moreMenu, moreBtn, closeMoreMenu);
   document.addEventListener('click', (e) => {
     if (!modeMenu.hidden && !modeMenu.contains(/** @type {Node} */ (e.target))) closeModeMenu();
     if (!profileMenu.hidden && !profileMenu.contains(/** @type {Node} */ (e.target))) closeProfileMenu();
+    if (!moreMenu.hidden && !moreMenu.contains(/** @type {Node} */ (e.target))) closeMoreMenu();
   });
 
   // ───────────── 업무 프로필 ─────────────
@@ -1210,6 +1246,7 @@
     if (!profileMenu.hidden) return closeProfileMenu();
     closePicker();
     closeModeMenu();
+    closeMoreMenu();
     fillProfileMenu();
     profileMenu.hidden = false;
     profileBtn.setAttribute('aria-expanded', 'true');
@@ -1549,6 +1586,7 @@
   }
 
   function openSessions() {
+    closeMoreMenu();
     sessions.open = true;
     sessions.loaded = false;
     sSearch.value = '';

@@ -118,7 +118,7 @@ void post(String json) {
 | `openLink` | `url` | 외부 브라우저로 열기. **http/https/mailto만 허용하도록 호스트가 다시 검사** |
 | `copy` | `text` | 클립보드에 넣기 |
 | `setToken` / `openSettings` | `query?`(openSettings) | 오류 카드의 버튼. `setToken`은 인증 방식의 로그인(지금은 API 토큰 넣기). `query`가 `codeAgent.xxx`면 그 설정을 엶 |
-| `setCompression` | `on: boolean` | 입력창의 "대화 압축" 스위치·권유 카드 버튼. 호스트는 설정에 저장하고 `compression`을 다시 보냄 |
+| `setCompression` | `on: boolean` | 머리줄 더 보기(⋯) 메뉴의 "대화 압축" 스위치·권유 카드 버튼. 호스트는 설정에 저장하고 `compression`을 다시 보냄 |
 | `setEditMode` | `mode: 'suggest' \| 'review' \| 'auto'` | 입력창 아래 작업 모드 목록에서 고름. 호스트는 설정에 저장하고 `editMode`를 다시 보냄(정책이 막은 모드면 정책을 따른 모드로) |
 | `setProfile` | `name: string` | 입력창 아래 업무 프로필 목록에서 고름. `''`는 프로필 없음. 호스트는 워크스페이스마다 기억하고(대화 저장 폴더의 `profile.json`) `profiles`를 다시 보냄. 목록에 없는 이름은 무시. 새 대화부터 적용되고, 대화 중이면 그렇게 알림 |
 | `runLog` | | "실행 기록" 탭을 열었음. 호스트는 지금 대화의 `runLog`를 보내고, 탭이 열린 동안 새 기록을 `runEvent`로 바로 보냄 |
@@ -159,7 +159,7 @@ void post(String json) {
 | `runLog` | `id`, `title`, `events: 기록[]` | 실행 기록 전체(아래 "실행 기록"). 요청은 메시지 대신 개수만 |
 | `runEvent` | `id`, `event: 기록` | 실행 기록 탭이 열린 동안 새로 쌓인 기록 하나 |
 | `runLogRequest` | `id`, `n`, `messages`, `tools`, `fresh: boolean[]` 또는 `missing` | 요청 #n에 보낸 messages·tools 그대로. `fresh[i]`는 이전 요청의 같은 자리와 다른(이번에 새로 실린) 메시지인지 |
-| `compression` | `on: boolean` | 입력창 "대화 압축" 스위치 상태. 이 메시지를 받아야 스위치가 나타남(`ready` 때와 설정이 바뀔 때 보냄) |
+| `compression` | `on: boolean` | 머리줄 더 보기(⋯) 메뉴의 "대화 압축" 스위치 상태. 이 메시지를 받아야 더 보기 단추가 나타남(`ready` 때와 설정이 바뀔 때 보냄) |
 | `editMode` | `mode`, `chosen`, `forced?`, `max?`, `editable?` | 작업 모드 칩. `mode`는 실제로 따르는 모드, `chosen`은 개발자가 고른 모드, `forced`·`max`는 정책의 고정·상한(그 밖의 모드는 목록에서 고를 수 없음). `editable: false`면 정책이 파일 고치기(`edit_file`·`write_file`)를 허용하지 않은 것이라 칩을 숨김. 이 메시지를 받아야 칩이 나타남(`ready`, 설정이 바뀔 때, 대화를 시작해 정책을 받았을 때 보냄) |
 | `profiles` | `profiles: {name, title, description?, default?}[]`, `current: string`, `why` | 업무 프로필 칩. `profiles`가 비면 칩을 숨김. `current`는 다음 대화에 쓸 프로필 이름(`''`는 없음), `why`는 그 까닭(`chosen` 고름, `default` 기본 프로필, `only` 하나뿐, `none` 프로필 없음, `unchosen` 둘 이상인데 고르지 않음). 지침은 보내지 않음. `ready`, 고를 때, 대화를 시작해 원격 설정을 받았을 때, 원격 설정 주소·토큰이 바뀌어 목록을 버리고(빈 목록) 다시 받았을 때 보냄 |
 | `agent` | `name: string`, `avatar: 'robot' \| 'glasses'` | 답변 머리의 이름과 그림. `name`이 빈 값이면 화면의 기본 이름("정책 기반 코드 에이전트"), 40자에서 자름. 모르는 `avatar`면 `robot`. 이미 그린 답변도 바꿈(`ready` 때와 설정이 바뀔 때 보냄) |
@@ -275,7 +275,7 @@ void post(String json) {
 
 ### 대화 압축
 
-`chat/completions`는 서버가 대화를 기억하지 않으므로 질문마다 지난 대화를 모두 다시 보냅니다(기본). 사용자가 입력창 아래 **대화 압축** 스위치(VS Code 설정 `codeAgent.conversationCompression`과 같은 값)를 켜면 다음과 같이 바뀝니다. 대화 중에 바꾸면 **다음 질문부터** 적용되고, 이미 지난 턴은 그대로 둡니다(원문은 원문, 요약은 요약).
+`chat/completions`는 서버가 대화를 기억하지 않으므로 질문마다 지난 대화를 모두 다시 보냅니다(기본). 사용자가 패널 위쪽 더 보기(⋯) 메뉴의 **대화 압축** 스위치(VS Code 설정 `codeAgent.conversationCompression`과 같은 값)를 켜면 다음과 같이 바뀝니다. 대화 중에 바꾸면 **다음 질문부터** 적용되고, 이미 지난 턴은 그대로 둡니다(원문은 원문, 요약은 요약).
 
 1. 호스트가 시스템 프롬프트 끝에 `COMPRESSION_RULES`를 붙입니다(대화 중에 켜면 `agent.setCompression(true, 새 프롬프트)`로 바꿈, 그 요청에서 서버 캐시가 한 번 깨짐). 원격 설정의 하네스를 써도 늘 붙입니다.
 2. 모델은 최종 답변 끝에 요약을 덧붙입니다.
