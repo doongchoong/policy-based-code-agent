@@ -24,6 +24,8 @@ export type RunEvent =
       model?: string;
       harnessVersion?: string;
       skillsVersion?: string;
+      /** 업무 프로필 이름 */
+      profile?: string;
     }
   /** 모델 요청. tools는 이전 요청과 다를 때만 */
   | { k: 'request'; t: number; turn: number; n: number; parts: Part[]; total: number; tools?: ToolSpec[] }
@@ -42,7 +44,7 @@ export type RunEvent =
   | { k: 'tool'; t: number; turn: number; id: string; name: string; ms: number; isError: boolean; result: string }
   | { k: 'end'; t: number; turn: number; outcome: string; ms: number };
 
-export type TurnMeta = Pick<Extract<RunEvent, { k: 'turn' }>, 'model' | 'harnessVersion' | 'skillsVersion'>;
+export type TurnMeta = Pick<Extract<RunEvent, { k: 'turn' }>, 'model' | 'harnessVersion' | 'skillsVersion' | 'profile'>;
 
 const isMessage = (p: Part): p is ChatMessage => 'role' in p;
 const sameCount = (parts: Part[]) => parts.reduce((s, p) => s + ('same' in p ? p.same : 0), 0);

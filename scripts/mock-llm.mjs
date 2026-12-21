@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // 실제 LLM 없이 확장을 시연하는 모의 서버. 확장의 기능별 주소를 모두 이 서버 한 곳으로 둘 수 있다.
 //   /v1/models, /v1/chat/completions   LLM API(OpenAI 호환)          → codeAgent.llmUrl = http://127.0.0.1:4000
-//   /config                            원격 설정                      → codeAgent.configUrl = http://127.0.0.1:4000/config
+//   /config                            원격 설정(업무 프로필 예시 둘 포함) → codeAgent.configUrl = http://127.0.0.1:4000/config
 //   /skills, /skills/{name}            스킬 목록과 SKILL.md 본문(지어낸 예시) → codeAgent.skillsUrl = http://127.0.0.1:4000/skills
 //   /mcp                               MCP 2026-07-28(무상태) 서버 흉내. 지어낸 "서비스 IO" 조회 툴 2개 → codeAgent.mcpUrl
 // 모델은 두 가지 중 하나:
 //   npm run mock                                             각본대로 움직이는 가짜 모델
 //     glob → read_file → (질문에 "고쳐/수정/바꿔"가 있으면) plan_edits → edit_file
 //     질문에 "서비스/전문/IO"가 있으면 load_skill → io_search_service → io_get_service_io
+//     (load_skill은 스킬 목록에 legacy-service-io가 있을 때만. 업무 프로필 "배치 개발"은 이 스킬이 없어 바로 검색)
 //   UPSTREAM=https://opencode.ai/inference/go/openai npm run mock
 //     LLM 요청만 그 서버로 넘긴다(확장이 보낸 Authorization·세션 헤더를 그대로 전달). 스킬·MCP는 여기서 답한다.
 //     실제 모델이 스킬과 MCP 툴을 어떻게 쓰는지 볼 수 있다. MODEL로 모델 이름을 바꾼다.
@@ -158,6 +159,33 @@ const MCP_TOOLS = [
     description: '서비스 ID로 입력·출력 필드 정의를 가져옵니다. 정확한 ID가 필요합니다(io_search_service로 찾기).',
     inputSchema: { type: 'object', properties: { serviceId: { type: 'string', description: '예: SVC_ORD_001' } }, required: ['serviceId'] },
     annotations: { readOnlyHint: true },
+  },
+];
+
+// ───────────── 업무 프로필(지어낸 예시) ─────────────
+// 개발자가 패널에서 고른다. 지침을 더하고, 보여 줄 스킬을 좁힌다(권한은 그대로). 기본 프로필이 없어 처음엔 고르라고 알린다.
+const PROFILES = [
+  {
+    name: 'framework',
+    title: '표준 프레임워크',
+    description: '화면·서비스·매퍼로 나뉜 업무 코드',
+    instructions: [
+      '- 업무 코드는 컨트롤러 → 서비스 → 매퍼 순서로 따라가며 찾는다.',
+      '- 서비스 메서드 하나는 거래 하나다. 거래 안에서 다른 서비스의 거래를 새로 열지 않는다.',
+      '- SQL은 매퍼 XML에만 둔다. 자바 코드에 SQL 글을 만들지 않는다.',
+    ].join('\n'),
+    skills: ['legacy-service-io', 'mybatis-mapper-rules', 'commit-message'],
+  },
+  {
+    name: 'batch',
+    title: '배치 개발',
+    description: '정해진 시각에 도는 대량 처리 작업',
+    instructions: [
+      '- 배치 작업은 다시 돌려도 결과가 같게 짠다(이미 처리한 건은 건너뜀).',
+      '- 건마다 커밋하지 않고 정해진 묶음 크기로 커밋한다.',
+      '- 실패한 건은 기록하고 다음 건으로 넘어간다. 작업 전체를 멈추는 것은 설정 오류일 때뿐이다.',
+    ].join('\n'),
+    skills: ['mybatis-mapper-rules', 'commit-message'],
   },
 ];
 
@@ -434,6 +462,12 @@ async function proxy(req, res, body) {
   await relayChecked(upstream, res);
 }
 
+/** 시스템 프롬프트의 스킬 목록("- 이름: 설명")에 그 스킬이 있는지 */
+function skillListed(messages, name) {
+  const system = messages.find((m) => m.role === 'system')?.content;
+  return typeof system === 'string' && system.split('\n').some((line) => line.startsWith(`- ${name}: `));
+}
+
 /** 대화 상태를 보고 다음 응답(text, call)을 정한다. */
 function decide(messages, toolNames) {
   const wantsEdit = /고쳐|수정|바꿔|edit/i.test(lastUserText(messages));
@@ -444,7 +478,10 @@ function decide(messages, toolNames) {
   // 레거시 서비스 IO 질문: 스킬을 읽고 MCP 툴로 찾는다.
   if (/서비스|전문|\bIO\b/i.test(lastUserText(messages)) && toolNames.has('io_search_service')) {
     const keyword = /취소이력/.test(lastUserText(messages)) ? '주문취소이력' : /취소/.test(lastUserText(messages)) ? '주문취소' : '주문';
-    if (!last && toolNames.has('load_skill')) return { text: '서비스 IO 조회 스킬을 먼저 읽겠습니다.\n', call: ['load_skill', { name: 'legacy-service-io' }] };
+    // 스킬은 시스템 프롬프트의 스킬 목록에 있을 때만 읽는다(업무 프로필이 스킬을 좁히면 빠진다).
+    if (!last && toolNames.has('load_skill') && skillListed(messages, 'legacy-service-io')) {
+      return { text: '서비스 IO 조회 스킬을 먼저 읽겠습니다.\n', call: ['load_skill', { name: 'legacy-service-io' }] };
+    }
     if (!last || last.name === 'load_skill') return { text: `"${keyword}" 서비스를 검색합니다.\n`, call: ['io_search_service', { keyword }] };
     if (last.name === 'io_search_service') {
       const id = /SVC_[A-Z]+_\d+/.exec(last.result)?.[0];
@@ -547,6 +584,7 @@ const server = http.createServer((req, res) => {
           harnessVersion: 'mock',
           ...(SESSION_HEADER ? { sessionHeader: SESSION_HEADER } : {}),
           allowedTools: ALLOWED_TOOLS,
+          profiles: PROFILES,
         });
       }
       if (req.method === 'POST' && req.url === '/v1/chat/completions') {

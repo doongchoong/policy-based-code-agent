@@ -97,6 +97,7 @@ describe('서버 API 명세', () => {
         else if (format.startsWith('글')) assert.equal(p.type, 'string', k);
         else if (format.startsWith('양수')) assert.ok(p.type === 'number' && p.exclusiveMinimum === 0, k);
         else if (format.startsWith('0 이상 정수')) assert.ok(p.type === 'integer' && p.minimum === 0, k);
+        else if (format.startsWith('객체 목록')) assert.ok(p.type === 'array' && (p.items as { type?: string } | undefined)?.type === 'object', k);
         else if (format.startsWith('객체')) assert.equal(p.type, 'object', k);
         else assert.fail(`모르는 형식: ${format}`);
       }

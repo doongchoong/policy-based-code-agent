@@ -36,6 +36,8 @@ export interface Conversation {
   log?: RunLog;
   /** 실행 기록 중 파일에 쓴 이벤트 수 */
   logSaved: number;
+  /** 이 대화가 시작할 때 쓴 업무 프로필 이름('' = 프로필 없이, 없으면 아직 모름). 대화 내내, 다시 열어도 같다 */
+  profile?: string;
 }
 
 export function newConversation(): Conversation {
@@ -61,6 +63,7 @@ export function restoredConversation(r: SessionRecord): Conversation {
     restored: { history: r.history, summarized: r.summarized },
     usage: UsageMeter.fromSaved(r),
     logSaved: 0,
+    ...(typeof r.profile === 'string' ? { profile: r.profile } : {}),
   };
 }
 
@@ -77,6 +80,8 @@ export interface Session {
   /** 이 대화에서 쓰는 툴(로컬 툴 + load_skill + MCP 툴). 대화 내내 같다(서버 캐시). */
   tools: Tool[];
   skillsVersion?: string;
+  /** 이 대화의 업무 프로필 이름(없으면 undefined) */
+  profile?: string;
   /** 화면에 보일 MCP 툴 이름(title) */
   toolLabels: Record<string, string>;
   /** 대화 크기와 세션 한도(그 대화의 Conversation.usage와 같은 것) */

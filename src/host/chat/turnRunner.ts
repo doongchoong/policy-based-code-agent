@@ -269,6 +269,7 @@ export class TurnRunner implements ChatFeature {
       model: config.model,
       harnessVersion: config.harnessVersion,
       skillsVersion: session.skillsVersion,
+      ...(session.profile ? { profile: session.profile } : {}),
     });
     const toolStarted = new Map<string, number>();
     const chat = createModelRequest({

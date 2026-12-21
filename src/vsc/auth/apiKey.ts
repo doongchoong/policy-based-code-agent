@@ -1,6 +1,7 @@
 // API 키 방식: 개발자가 명령(codeAgent.setToken)으로 넣은 토큰을 OS 키체인(SecretStorage)에 두고 쓴다.
 import * as vscode from 'vscode';
 import { withTimeout } from '../../core/async';
+import type { Event } from '../../host/event';
 import type { VscodeTokenSource } from './index';
 
 export const TOKEN_KEY = 'codeAgent.token';
@@ -10,6 +11,10 @@ const READ_TIMEOUT_MS = 10_000;
 export class ApiKeyTokenSource implements VscodeTokenSource {
   readonly name = 'API 토큰';
   readonly signInLabel = 'API 토큰 설정';
+  readonly onDidChange: Event<void> = (listener) =>
+    this.context.secrets.onDidChange((e) => {
+      if (e.key === TOKEN_KEY) listener();
+    });
 
   constructor(
     private readonly context: vscode.ExtensionContext,

@@ -24,6 +24,7 @@ interface Schema {
   pattern?: string;
   required?: string[];
   properties?: Record<string, Schema>;
+  additionalProperties?: boolean;
 }
 
 const schema = JSON.parse(readFileSync(path.join(root, 'docs/remote-config.schema.json'), 'utf8')) as Schema;
@@ -37,7 +38,8 @@ function schemaErrors(s: Schema, v: unknown, at = '$'): string[] {
       if (!v || typeof v !== 'object' || Array.isArray(v)) return [`${at}: 객체가 아님`];
       const o = v as Record<string, unknown>;
       const missing = (s.required ?? []).filter((k) => !(k in o)).map((k) => `${at}.${k}: 빠짐`);
-      return [...missing, ...Object.entries(s.properties ?? {}).flatMap(([k, sub]) => (k in o ? schemaErrors(sub, o[k], `${at}.${k}`) : []))];
+      const extra = s.additionalProperties === false ? Object.keys(o).filter((k) => !(k in (s.properties ?? {}))).map((k) => `${at}.${k}: 모르는 키`) : [];
+      return [...missing, ...extra, ...Object.entries(s.properties ?? {}).flatMap(([k, sub]) => (k in o ? schemaErrors(sub, o[k], `${at}.${k}`) : []))];
     }
     case 'array': {
       if (!Array.isArray(v)) return [`${at}: 목록이 아님`];
@@ -117,6 +119,26 @@ function samplesFor(key: string, s: Schema): { valid: unknown[]; invalid: unknow
         { level: 'command', allow: ['make', 3] },
         { level: 'command', timeoutSec: -1 },
         { level: 'tasks', confirm: 'never' },
+      ],
+    };
+  }
+  if (key === 'profiles') {
+    // 이름 겹침과 기본 둘은 스키마로 쓸 수 없어 profiles.test.ts가 본다.
+    const p = { name: 'batch', title: '배치 개발', instructions: '다시 돌려도 결과가 같게 짠다.' };
+    return {
+      valid: [[p, { name: 'web.ui_2', title: '화면', description: '설명', instructions: '규칙', skills: ['a'], tasks: [], default: true }]],
+      invalid: [
+        p,
+        'batch',
+        null,
+        [{ name: 'batch' }],
+        [{ ...p, name: '배치' }],
+        [{ ...p, title: '' }],
+        [{ ...p, instructions: '' }],
+        [{ ...p, skills: 'a' }],
+        [{ ...p, tasks: [''] }],
+        [{ ...p, default: false }],
+        [{ ...p, skill: ['a'] }],
       ],
     };
   }

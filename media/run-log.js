@@ -120,7 +120,7 @@
         case 'turn': {
           const head = el('div', 'ca-rl-turn');
           const meta = el('span', 'ca-rl-turn-meta');
-          const facts = [e.model, e.harnessVersion && `하네스 ${e.harnessVersion}`, e.skillsVersion && `스킬 ${e.skillsVersion}`].filter(Boolean);
+          const facts = [e.model, e.harnessVersion && `하네스 ${e.harnessVersion}`, e.skillsVersion && `스킬 ${e.skillsVersion}`, e.profile && `프로필 ${e.profile}`].filter(Boolean);
           head.append(el('span', 'ca-rl-turn-no', `턴 ${e.turn}`), el('span', 'ca-rl-turn-time', clock(e.t)), meta);
           if (facts.length) head.title = facts.join(' · ');
           rlList.append(head);

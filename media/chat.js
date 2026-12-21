@@ -154,7 +154,17 @@
   modeMenu.hidden = true;
   modeMenu.setAttribute('role', 'menu');
   modeMenu.setAttribute('aria-label', '작업 모드');
-  inputBar.append(compressBtn, attachBtn, modeBtn, hint, ctxUsage, stopBtn, sendBtn);
+  // 업무 프로필. 원격 설정이 프로필을 줄 때만 나타난다. 누르면 고르는 목록이 뜬다(새 대화부터 적용).
+  const profileBtn = /** @type {HTMLButtonElement} */ (el('button', 'ca-mode ca-profile'));
+  profileBtn.type = 'button';
+  profileBtn.hidden = true;
+  profileBtn.setAttribute('aria-haspopup', 'menu');
+  profileBtn.setAttribute('aria-expanded', 'false');
+  const profileMenu = el('div', 'ca-mode-menu ca-profile-menu');
+  profileMenu.hidden = true;
+  profileMenu.setAttribute('role', 'menu');
+  profileMenu.setAttribute('aria-label', '업무 프로필');
+  inputBar.append(compressBtn, attachBtn, modeBtn, profileBtn, hint, ctxUsage, stopBtn, sendBtn);
   // @ 고르기 목록(입력창 위에 뜬다)
   const picker = el('div', 'ca-picker');
   picker.hidden = true;
@@ -172,7 +182,7 @@
   const ctxToggle = button('ca-ctx-toggle', undefined, 'x', '이번 질문에서 빼기');
   ctxChip.append(icon('file'), ctxName, ctxLoc, ctxSel, ctxToggle);
   ctxRow.append(ctxChip, attachRow);
-  inputWrap.append(picker, modeMenu, ctxRow, input, inputBar);
+  inputWrap.append(picker, modeMenu, profileMenu, ctxRow, input, inputBar);
   composer.append(inputWrap);
 
   // 할 일 목록(모델이 todo_write로 적은 것). 입력창 바로 위에 고정해 진행 상황을 보인다.
@@ -1110,27 +1120,102 @@
     e.stopPropagation();
     if (!modeMenu.hidden) return closeModeMenu();
     closePicker();
+    closeProfileMenu();
     fillModeMenu();
     modeMenu.hidden = false;
     modeBtn.setAttribute('aria-expanded', 'true');
     /** @type {HTMLButtonElement | null} */ (modeMenu.querySelector('.ca-current, .ca-mode-item:not(:disabled)'))?.focus();
   });
-  modeMenu.addEventListener('keydown', (e) => {
-    const items = /** @type {HTMLButtonElement[]} */ ([...modeMenu.querySelectorAll('.ca-mode-item:not(:disabled)')]);
-    const at = items.indexOf(/** @type {any} */ (document.activeElement));
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      closeModeMenu();
-      modeBtn.focus();
-    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      const next = items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
-      next?.focus();
-    }
-  });
+  /**
+   * 고르기 목록의 키: Esc로 닫고 버튼으로, 위아래 화살표로 항목을 옮긴다(작업 모드·업무 프로필).
+   * @param {HTMLElement} menu
+   * @param {HTMLButtonElement} btn
+   * @param {() => void} close
+   */
+  function menuKeys(menu, btn, close) {
+    menu.addEventListener('keydown', (e) => {
+      const items = /** @type {HTMLButtonElement[]} */ ([...menu.querySelectorAll('.ca-mode-item:not(:disabled)')]);
+      const at = items.indexOf(/** @type {any} */ (document.activeElement));
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        close();
+        btn.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const next = items[(at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
+        next?.focus();
+      }
+    });
+  }
+  menuKeys(modeMenu, modeBtn, closeModeMenu);
   document.addEventListener('click', (e) => {
     if (!modeMenu.hidden && !modeMenu.contains(/** @type {Node} */ (e.target))) closeModeMenu();
+    if (!profileMenu.hidden && !profileMenu.contains(/** @type {Node} */ (e.target))) closeProfileMenu();
   });
+
+  // ───────────── 업무 프로필 ─────────────
+  /** @type {{profiles: {name: string, title: string, description?: string, default?: boolean}[], current: string, why: string}} */
+  let profiles = { profiles: [], current: '', why: 'none' };
+
+  function renderProfiles() {
+    profileBtn.hidden = profiles.profiles.length === 0;
+    if (profileBtn.hidden) return closeProfileMenu();
+    const cur = profiles.profiles.find((p) => p.name === profiles.current);
+    const unchosen = profiles.why === 'unchosen';
+    const label = cur ? cur.title : unchosen ? '프로필 고르기' : '프로필 없음';
+    profileBtn.classList.toggle('ca-profile-unchosen', unchosen);
+    profileBtn.replaceChildren(icon('book'), el('span', 'ca-mode-label', label));
+    const title = cur
+      ? `업무 프로필: ${cur.title}${cur.description ? `. ${cur.description}` : ''}. 바꾸면 새 대화부터 적용됩니다.`
+      : unchosen
+        ? '업무 프로필을 고르지 않았습니다. 고르면 새 대화부터 그 업무의 지침을 씁니다.'
+        : '업무 프로필 없이 공통 지침만 씁니다. 바꾸면 새 대화부터 적용됩니다.';
+    profileBtn.title = title;
+    profileBtn.setAttribute('aria-label', title);
+    if (!profileMenu.hidden) fillProfileMenu();
+  }
+
+  function fillProfileMenu() {
+    profileMenu.replaceChildren(el('div', 'ca-mode-menu-head', '업무 프로필 · 새 대화부터 적용'));
+    const items = [
+      ...profiles.profiles.map((p) => ({ name: p.name, title: p.title, desc: [p.description, p.default && '기본 프로필'].filter(Boolean).join(' · ') })),
+      { name: '', title: '프로필 없음', desc: '공통 지침만 씁니다.' },
+    ];
+    for (const p of items) {
+      const current = profiles.current === p.name && profiles.why !== 'unchosen';
+      const item = /** @type {HTMLButtonElement} */ (el('button', `ca-mode-item${current ? ' ca-current' : ''}`));
+      item.type = 'button';
+      item.setAttribute('role', 'menuitemradio');
+      item.setAttribute('aria-checked', String(current));
+      const text = el('span', 'ca-mode-item-text');
+      text.append(el('span', 'ca-mode-item-name', p.title));
+      if (p.desc) text.append(el('span', 'ca-mode-item-desc', p.desc));
+      item.append(icon(p.name ? 'book' : 'circle'), text, current ? icon('check') : el('span', 'ca-mode-item-pad'));
+      item.addEventListener('click', () => {
+        closeProfileMenu();
+        if (!current) host.post({ type: 'setProfile', name: p.name });
+      });
+      profileMenu.append(item);
+    }
+  }
+
+  function closeProfileMenu() {
+    if (profileMenu.hidden) return;
+    profileMenu.hidden = true;
+    profileBtn.setAttribute('aria-expanded', 'false');
+  }
+
+  profileBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!profileMenu.hidden) return closeProfileMenu();
+    closePicker();
+    closeModeMenu();
+    fillProfileMenu();
+    profileMenu.hidden = false;
+    profileBtn.setAttribute('aria-expanded', 'true');
+    /** @type {HTMLButtonElement | null} */ (profileMenu.querySelector('.ca-current, .ca-mode-item'))?.focus();
+  });
+  menuKeys(profileMenu, profileBtn, closeProfileMenu);
 
   ctxToggle.addEventListener('click', () => {
     state.ctxOff = !state.ctxOff;
@@ -1856,6 +1941,16 @@
             ...(m.editable === false ? { editable: false } : {}),
           };
           renderEditMode();
+        }
+        break;
+      case 'profiles':
+        if (Array.isArray(m.profiles)) {
+          profiles = {
+            profiles: m.profiles.filter((/** @type {any} */ p) => p && typeof p.name === 'string' && typeof p.title === 'string'),
+            current: typeof m.current === 'string' ? m.current : '',
+            why: typeof m.why === 'string' ? m.why : 'none',
+          };
+          renderProfiles();
         }
         break;
       case 'agent':

@@ -9,6 +9,7 @@ import { ExternalActions } from './chat/externalActions';
 import { FileAttach } from './chat/fileAttach';
 import { PanelPort, type PanelMsg, type PanelSink } from './chat/panelPort';
 import { PanelSettings } from './chat/panelSettings';
+import { ProfileView } from './chat/profileView';
 import { RewindFlow } from './chat/rewindFlow';
 import { RunConfirmView } from './chat/runConfirmView';
 import { RunLogView } from './chat/runLogView';
@@ -31,6 +32,7 @@ export class ChatHost implements Disposable {
   private readonly state = new ChatState();
   private readonly port: PanelPort;
   private readonly editMode: EditModeView;
+  private readonly profiles: ProfileView;
   private readonly settings: PanelSettings;
   private readonly chip: ContextChip;
   private readonly changesView: ChangesView;
@@ -63,6 +65,10 @@ export class ChatHost implements Disposable {
 
     this.editMode = new EditModeView(port, config, hasSession);
     const mode = () => this.editMode.current();
+    // 업무 프로필: 첫 질문 전에도 고를 수 있게, 받은 적 없으면 패널을 열 때 목록만 미리 받는다.
+    this.profiles = new ProfileView(port, log, ide.storageDir, hasSession, async () =>
+      config.profiles(await tokens.get(), { log: (line) => log.info(line) }),
+    );
     this.settings = new PanelSettings(port, ide, config, hasSession);
     this.chip = new ContextChip(port, ide, config, state);
     const guardFor = (folder: Folder) => this.chip.guardFor(folder);
@@ -83,6 +89,7 @@ export class ChatHost implements Disposable {
       checkout: this.checkout.prompter,
       runConfirm: this.runConfirm.prompter,
       editMode: this.editMode,
+      profiles: this.profiles,
       usage: this.usage,
     });
     this.turns = new TurnRunner({
@@ -108,6 +115,7 @@ export class ChatHost implements Disposable {
       this.runConfirm,
       this.changesView,
       this.editMode,
+      this.profiles,
       this.settings,
       this.conversations,
       new RewindFlow(port, log, state, changes, this.conversations, this.runLog, mode),
@@ -132,7 +140,10 @@ export class ChatHost implements Disposable {
         if (keys.includes('agentName') || keys.includes('agentAvatar')) this.settings.postAgent();
         if (keys.includes('editMode')) this.editMode.settingChanged();
         if (keys.includes('conversationCompression')) this.settings.compressionChanged();
+        // 원격 설정을 받는 곳이 바뀌면 업무 프로필 목록도 다시 받는다(첫 질문 전에 예전 서버의 목록이 보이지 않게).
+        if (keys.includes('configUrl') || keys.includes('llmUrl')) this.profiles.sourceChanged();
       }),
+      ...(ide.tokens.onDidChange ? [ide.tokens.onDidChange(() => this.profiles.sourceChanged())] : []),
       this.chip,
     ];
   }
@@ -200,6 +211,7 @@ export class ChatHost implements Disposable {
     this.settings.postCompression();
     this.settings.postAgent();
     this.editMode.post();
+    this.profiles.ready();
     this.usage.post();
     this.chip.post(true);
     this.port.markReady();

@@ -98,7 +98,7 @@ void post(String json) {
 
 | type | 필드 | 호스트가 할 일 |
 | --- | --- | --- |
-| `ready` | | 현재 상태를 다시 보냄(`session`, `changes`, `status`, `busy`, `compression`, `agent`, `editMode`, `contextUsage`(있으면), `context`). 지금 대화에 기록이 있으면 `sessionOpened`(`past: false`)로 다시 그리게 함(웹뷰를 새로 만든 경우) |
+| `ready` | | 현재 상태를 다시 보냄(`session`, `changes`, `status`, `busy`, `compression`, `agent`, `editMode`, `profiles`, `contextUsage`(있으면), `context`). 지금 대화에 기록이 있으면 `sessionOpened`(`past: false`)로 다시 그리게 함(웹뷰를 새로 만든 경우) |
 | `send` | `text`, `context?: boolean`, `attachments?: (string \| {path, from, to})[]` | 질문 처리 시작. `context`가 `false`가 아니면 지금 보고 있는 파일을 질문에 붙임(아래 "현재 파일"). `attachments`는 @로 붙인 파일: 경로 글은 파일 전체, `{path, from, to}`는 그 줄만(아래 "파일 첨부"). **경로 검사는 호스트가 반드시 함** |
 | `fileSearch` | `query`, `id` | @ 고르기 목록. 호스트는 경로에 `query`가 들어간 파일을 찾아 `fileResults`로 보냄(빈 `query`면 열린 탭의 파일) |
 | `stop` | | 진행 중인 요청 중단 |
@@ -120,6 +120,7 @@ void post(String json) {
 | `setToken` / `openSettings` | `query?`(openSettings) | 오류 카드의 버튼. `setToken`은 인증 방식의 로그인(지금은 API 토큰 넣기). `query`가 `codeAgent.xxx`면 그 설정을 엶 |
 | `setCompression` | `on: boolean` | 입력창의 "대화 압축" 스위치·권유 카드 버튼. 호스트는 설정에 저장하고 `compression`을 다시 보냄 |
 | `setEditMode` | `mode: 'suggest' \| 'review' \| 'auto'` | 입력창 아래 작업 모드 목록에서 고름. 호스트는 설정에 저장하고 `editMode`를 다시 보냄(정책이 막은 모드면 정책을 따른 모드로) |
+| `setProfile` | `name: string` | 입력창 아래 업무 프로필 목록에서 고름. `''`는 프로필 없음. 호스트는 워크스페이스마다 기억하고(대화 저장 폴더의 `profile.json`) `profiles`를 다시 보냄. 목록에 없는 이름은 무시. 새 대화부터 적용되고, 대화 중이면 그렇게 알림 |
 | `runLog` | | "실행 기록" 탭을 열었음. 호스트는 지금 대화의 `runLog`를 보내고, 탭이 열린 동안 새 기록을 `runEvent`로 바로 보냄 |
 | `runLogClose` | | "채팅" 탭으로 돌아옴. `runEvent`를 그만 보냄 |
 | `runLogRequest` | `id`, `n` | 실행 기록에서 요청 #n을 펼침. 호스트는 그 요청에 실제로 보낸 프롬프트를 `runLogRequest`로 보냄 |
@@ -160,6 +161,7 @@ void post(String json) {
 | `runLogRequest` | `id`, `n`, `messages`, `tools`, `fresh: boolean[]` 또는 `missing` | 요청 #n에 보낸 messages·tools 그대로. `fresh[i]`는 이전 요청의 같은 자리와 다른(이번에 새로 실린) 메시지인지 |
 | `compression` | `on: boolean` | 입력창 "대화 압축" 스위치 상태. 이 메시지를 받아야 스위치가 나타남(`ready` 때와 설정이 바뀔 때 보냄) |
 | `editMode` | `mode`, `chosen`, `forced?`, `max?`, `editable?` | 작업 모드 칩. `mode`는 실제로 따르는 모드, `chosen`은 개발자가 고른 모드, `forced`·`max`는 정책의 고정·상한(그 밖의 모드는 목록에서 고를 수 없음). `editable: false`면 정책이 파일 고치기(`edit_file`·`write_file`)를 허용하지 않은 것이라 칩을 숨김. 이 메시지를 받아야 칩이 나타남(`ready`, 설정이 바뀔 때, 대화를 시작해 정책을 받았을 때 보냄) |
+| `profiles` | `profiles: {name, title, description?, default?}[]`, `current: string`, `why` | 업무 프로필 칩. `profiles`가 비면 칩을 숨김. `current`는 다음 대화에 쓸 프로필 이름(`''`는 없음), `why`는 그 까닭(`chosen` 고름, `default` 기본 프로필, `only` 하나뿐, `none` 프로필 없음, `unchosen` 둘 이상인데 고르지 않음). 지침은 보내지 않음. `ready`, 고를 때, 대화를 시작해 원격 설정을 받았을 때, 원격 설정 주소·토큰이 바뀌어 목록을 버리고(빈 목록) 다시 받았을 때 보냄 |
 | `agent` | `name: string`, `avatar: 'robot' \| 'glasses'` | 답변 머리의 이름과 그림. `name`이 빈 값이면 화면의 기본 이름("정책 기반 코드 에이전트"), 40자에서 자름. 모르는 `avatar`면 `robot`. 이미 그린 답변도 바꿈(`ready` 때와 설정이 바뀔 때 보냄) |
 | `contextUsage` | `tokens: number`, `window: number`, `source: 'policy' \| 'setting' \| 'model' \| 'none'` | 입력창 아래 "컨텍스트 N%"(원 그래프). `tokens`는 지금 대화의 크기(마지막 모델 요청의 입력 + 출력 토큰), `window`는 세션 한도(0이면 모름 → % 대신 토큰 수만), `source`는 한도의 출처(정책 > 로컬 설정 > 모델 크기, 툴팁에 표시). 한도에 닿으면 호스트는 다음 요청을 하지 않고 `error`(`action: 'newChat'`)를 보냄. 모델 응답마다 보냄. 저장해 둔 대화를 다시 열면 마지막 크기와 저장할 때의 한도를 보냄(질문하면 지금 한도로 다시 보냄). `cleared` 때 숨김. 80% 이상이면 경고색 |
 | `memory` | `input`, `output`, `generated` | 대화 압축: 다음 턴부터 이 턴을 기억할 내용. 답변 아래 "기억할 내용"(접힘). `generated`면 "자동 요약" |
@@ -309,7 +311,7 @@ void post(String json) {
 
 - **줄**: 턴 구분(번호·시각·걸린 시간·끝난 이유), `사용자`(펼치면 현재 파일 정보까지 붙여 보낸 질문), `요청 #n`(메시지 수·새로 실린 수·툴 정의 수, 오른쪽에 걸린 시간·입력/캐시/출력 토큰), `어시스턴트`(응답 글), `도구`(이름과 인자, 펼치면 결과), `오류`. 맨 위에 합계(요청 수, 입력 토큰과 캐시 적중률, 출력, 툴 횟수).
 - **전체 프롬프트**: `요청 #n`을 펼치면 그때 화면이 `runLogRequest`로 받아 그립니다. 이전 요청과 같은 메시지는 "이전 요청과 같은 메시지 k개"로 접고, 새로 실린 것만 펼쳐 보입니다. "요청 JSON 복사"는 보낸 `messages`·`tools`를 그대로 복사합니다.
-- **기록(코어 `RunEvent`)**: `turn`(text, sent, model, harnessVersion, skillsVersion), `request`(n, total, 그리고 목록용으로 `added`, 바뀌었을 때만 `tools` 개수), `response`(n, ms, content, toolCalls, usage, error), `tool`(id, name, ms, isError, result), `end`(outcome, ms).
+- **기록(코어 `RunEvent`)**: `turn`(text, sent, model, harnessVersion, skillsVersion, profile), `request`(n, total, 그리고 목록용으로 `added`, 바뀌었을 때만 `tools` 개수), `response`(n, ms, content, toolCalls, usage, error), `tool`(id, name, ms, isError, result), `end`(outcome, ms).
 - **저장**: 대화를 저장할 때 같은 폴더의 `<대화 ID>.log.jsonl`에 새 기록만 덧붙입니다. 서버가 대화를 기억하지 않아 요청마다 지난 대화 전체를 다시 보내지만, 저장할 때는 내용을 한 번만 남기고 요청은 "이전 요청과 같은 자리 k개 / 그 턴의 질문 / n번 응답 / 그 툴 결과"를 가리키는 참조로 적습니다(`runlog.ts`). 볼 때 다시 만듭니다. 대화가 길수록 차이가 커집니다(요청마다 2개 정도만 새로 남음). 보관 기준과 삭제는 대화와 같이 갑니다. 대화 기록(JSON)과 별개 파일이라 목록·다시 열기는 실행 기록을 읽지 않습니다.
 
 ### 새 대화 권유

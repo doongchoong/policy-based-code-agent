@@ -792,6 +792,103 @@ export async function run(): Promise<void> {
     assert.equal(mcpSeen.length, 0, 'MCP 서버를 부르지 않음');
   });
 
+  await test('업무 프로필: 고른 프로필의 지침이 시스템 프롬프트에 들어가고, 스킬·실행 작업은 그 프로필 것만 보이며, 바꾸면 새 대화부터 적용한다(다시 연 대화는 그 대화의 프로필)', async () => {
+    const settings = vscode.workspace.getConfiguration('codeAgent');
+    await settings.update('skillsUrl', `${url}/skills/`, vscode.ConfigurationTarget.Global);
+    api.changes.clear();
+    configExtra = {
+      exec: {
+        level: 'tasks',
+        tasks: [
+          { name: 'hello', description: '인사', command: 'echo hi' },
+          { name: 'bye', description: '작별', command: 'echo bye' },
+        ],
+      },
+      profiles: [
+        { name: 'web', title: '화면 개발', instructions: '화면 규칙: 버튼 이름은 동사로 쓴다.', skills: ['svc-io'], tasks: ['hello'], default: true },
+        { name: 'batch', title: '배치 개발', instructions: '배치 규칙: 다시 돌려도 결과가 같게 짠다.', skills: [], tasks: ['bye'] },
+      ],
+    };
+    const runTasks = (r: Json) => r.tools.find((t: Json) => t.function.name === 'run_task')?.function.parameters.properties.name.enum;
+    const lastProfiles = () => posted.filter((m) => m.type === 'profiles').at(-1);
+    try {
+      // 고르지 않았으면 기본 프로필(화면 개발). AGENTS.md는 프로필 뒤에, 저장소 지침을 따르라는 줄과 함께.
+      await api.provider.newChat();
+      queue.push({ text: '네' });
+      await send('프로필 시험');
+      const web = requests.at(-1);
+      const webId: string = (api.provider as Json).convo.id;
+      assert.match(web.messages[0].content, /## 업무 프로필: 화면 개발\n\n화면 규칙[\s\S]*## 프로젝트 지침 \(AGENTS\.md\)\n\n이 프로젝트 지침이 위의 업무 프로필과 다르면/);
+      assert.match(web.messages[0].content, /- svc-io:/);
+      assert.ok(web.tools.some((t: Json) => t.function.name === 'load_skill'));
+      assert.deepEqual(runTasks(web), ['hello'], '프로필이 정한 실행 작업만');
+      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.why], ['web', 'default']);
+      assert.ok(!JSON.stringify(lastProfiles()).includes('화면 규칙'), '지침은 패널에 보내지 않는다');
+
+      // 대화 중에 바꾸면 알리고, 이 대화는 그대로 이어 간다.
+      posted.length = 0;
+      await hostCall({ type: 'setProfile', name: 'batch' });
+      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.why], ['batch', 'chosen']);
+      assert.ok(posted.some((m) => m.type === 'notice' && /배치 개발\)\. 새 대화부터 적용됩니다/.test(m.text)));
+      queue.push({ text: '같은 대화' });
+      await send('계속');
+      assert.match(requests.at(-1).messages[0].content, /화면 규칙/, '이 대화의 지침은 그대로');
+
+      // 새 대화부터 배치 프로필: 스킬 없음, 실행 작업은 bye만
+      await api.provider.newChat();
+      queue.push({ text: '네' });
+      await send('새 대화');
+      const batch = requests.at(-1);
+      assert.match(batch.messages[0].content, /## 업무 프로필: 배치 개발\n\n배치 규칙/);
+      assert.doesNotMatch(batch.messages[0].content, /화면 규칙|svc-io/);
+      assert.ok(!batch.tools.some((t: Json) => t.function.name === 'load_skill'), '스킬이 없으면 load_skill도 없음');
+      assert.deepEqual(runTasks(batch), ['bye']);
+
+      // 다시 연 대화는 그 대화가 시작할 때의 프로필(화면 개발)로 이어 가고, 지금 고른 것(배치)과 다르다고 알린다.
+      posted.length = 0;
+      await hostCall({ type: 'openSession', id: webId });
+      queue.push({ text: '이어서' });
+      await send('다시 열어 계속');
+      const reopened = requests.at(-1);
+      assert.match(reopened.messages[0].content, /## 업무 프로필: 화면 개발/);
+      assert.doesNotMatch(reopened.messages[0].content, /배치 규칙/);
+      assert.deepEqual(runTasks(reopened), ['hello']);
+      assert.ok(posted.some((m) => m.type === 'notice' && /시작할 때의 업무 프로필\(화면 개발\)을 그대로 씁니다/.test(m.text)));
+      assert.equal(lastProfiles()?.current, 'batch', '칩은 새 대화에 쓸 프로필 그대로');
+
+      // 원격 설정 주소가 바뀌면 예전 목록을 버리고 새 서버의 목록을 다시 받는다(첫 질문 전에도).
+      const waitProfiles = async (names: string[]) => {
+        for (let i = 0; i < 100; i++) {
+          const m = lastProfiles();
+          if (JSON.stringify(m?.profiles.map((x: Json) => x.name)) === JSON.stringify(names)) return;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        assert.fail(`프로필 목록이 ${names.join(',')}로 바뀌지 않음: ${JSON.stringify(lastProfiles())}`);
+      };
+      const both = configExtra.profiles;
+      configExtra = { ...configExtra, profiles: [both[1]] };
+      await settings.update('configUrl', undefined, vscode.ConfigurationTarget.Global);
+      await waitProfiles([]);
+      await settings.update('configUrl', `${url}/config`, vscode.ConfigurationTarget.Global);
+      await waitProfiles(['batch']);
+      configExtra = { ...configExtra, profiles: both };
+
+      // 프로필 없음: 공통 지침만, 스킬·실행 작업은 정책대로 모두
+      await hostCall({ type: 'setProfile', name: '' });
+      await api.provider.newChat();
+      queue.push({ text: '네' });
+      await send('프로필 없이');
+      const none = requests.at(-1);
+      assert.doesNotMatch(none.messages[0].content, /## 업무 프로필|이 프로젝트 지침이 위의/);
+      assert.deepEqual(runTasks(none), ['hello', 'bye']);
+    } finally {
+      await hostCall({ type: 'setProfile', name: '' });
+      configExtra = {};
+      await settings.update('skillsUrl', undefined, vscode.ConfigurationTarget.Global);
+      await settings.update('configUrl', `${url}/config`, vscode.ConfigurationTarget.Global);
+    }
+  });
+
   await test('원격 설정 주소가 비면 /config를 부르지 않고 로컬 설정만 쓴다. 잘못된 주소는 그 설정을 열게 한다', async () => {
     const settings = vscode.workspace.getConfiguration('codeAgent');
     await settings.update('configUrl', undefined, vscode.ConfigurationTarget.Global);

@@ -20,6 +20,8 @@ export const BASE_HARNESS = `당신은 개발자를 돕는 코드 에이전트�
 export interface SystemPromptParts {
   workspaceName: string;
   harness?: string;
+  /** 개발자가 고른 업무 프로필(core/profiles). 하네스 다음, AGENTS.md 앞에 넣는다 */
+  profile?: { title: string; instructions: string };
   agentsMd?: string;
   /** 스킬 API가 준 스킬 목록(이름과 설명만. 본문은 load_skill로) */
   skills?: SkillInfo[];
@@ -30,10 +32,24 @@ export interface SystemPromptParts {
 }
 
 export function buildSystemPrompt(p: SystemPromptParts): string {
-  const parts = [p.harness?.trim() || BASE_HARNESS, `작업 폴더: ${p.workspaceName}`];
-  if (p.agentsMd?.trim()) parts.push(`## 프로젝트 지침 (AGENTS.md)\n\n${p.agentsMd.trim()}`);
+  const parts = [p.harness?.trim() || BASE_HARNESS, `작업 폴더: ${p.workspaceName}`, ...guideSections(p.profile, p.agentsMd)];
   if (p.skills?.length) parts.push(skillsSection(p.skills));
   if (p.compression) parts.push(COMPRESSION_RULES);
   else if (p.compressedHistory) parts.push(COMPRESSED_HISTORY_NOTE);
   return parts.join('\n\n');
 }
+
+/**
+ * 업무 프로필과 AGENTS.md 부분. 둘 다 있으면 저장소 쪽(AGENTS.md)이 더 구체적이라 그것을 따르게 한다.
+ * 하위 에이전트의 프롬프트도 같은 것을 쓴다.
+ */
+export function guideSections(profile: SystemPromptParts['profile'], agentsMd: string | undefined): string[] {
+  const out: string[] = [];
+  const md = agentsMd?.trim();
+  if (profile) out.push(`## 업무 프로필: ${profile.title}\n\n${profile.instructions.trim()}`);
+  if (md) out.push(`## 프로젝트 지침 (AGENTS.md)\n\n${profile ? `${PROJECT_FIRST}\n\n` : ''}${md}`);
+  return out;
+}
+
+/** 프로필과 AGENTS.md가 함께 있을 때 AGENTS.md 앞에 붙이는 한 줄 */
+export const PROJECT_FIRST = '이 프로젝트 지침이 위의 업무 프로필과 다르면 이 지침을 따른다.';

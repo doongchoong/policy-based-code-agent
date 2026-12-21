@@ -1,5 +1,6 @@
-// 모의 서버(scripts/mock-llm.mjs)가 UPSTREAM 모델의 답을 실제 게이트웨이처럼 검사하는지 본다(서버 규격 7장 5번).
-// 가짜 UPSTREAM을 띄우고, 모의 서버를 자식 프로세스로 띄워 확장의 streamChat으로 부른다.
+// 모의 서버(scripts/mock-llm.mjs)를 자식 프로세스로 띄워 확장의 streamChat으로 부른다.
+// - UPSTREAM 모델의 답을 실제 게이트웨이처럼 검사하는지(서버 규격 7장 5번). 가짜 UPSTREAM을 띄운다.
+// - 각본 모델이 업무 프로필로 좁힌 스킬 목록을 따르는지.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as http from 'node:http';
@@ -9,6 +10,24 @@ import { after, before, describe, it } from 'node:test';
 import { LlmError, streamChat } from '../src/core/llm';
 
 const root = path.join(__dirname, '..', '..');
+
+/** 모의 서버를 빈 포트로 띄우고 주소를 기다린다. */
+async function startMock(env: Record<string, string>): Promise<{ proc: ChildProcess; url: string }> {
+  const proc = spawn(process.execPath, [path.join(root, 'scripts', 'mock-llm.mjs')], {
+    env: { ...process.env, PORT: '0', POLICY: '', ...env },
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const url = await new Promise<string>((resolve, reject) => {
+    let out = '';
+    proc.stdout!.on('data', (c) => {
+      out += String(c);
+      const m = /모의 서버: (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
+      if (m) resolve(m[1]);
+    });
+    proc.on('exit', (code) => reject(new Error(`모의 서버가 끝났습니다(${code}): ${out}`)));
+  });
+  return { proc, url };
+}
 
 /** 질문 글로 고르는 가짜 모델의 답 */
 function reply(content: string): { json?: unknown; chunks?: unknown[] } {
@@ -56,19 +75,7 @@ describe('모의 서버: UPSTREAM 모델의 답 검사', () => {
     });
     await new Promise<void>((r) => upstream.listen(0, '127.0.0.1', r));
     const up = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
-    mock = spawn(process.execPath, [path.join(root, 'scripts', 'mock-llm.mjs')], {
-      env: { ...process.env, PORT: '0', UPSTREAM: up, POLICY: '' },
-      stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    url = await new Promise<string>((resolve, reject) => {
-      let out = '';
-      mock.stdout!.on('data', (c) => {
-        out += String(c);
-        const m = /모의 서버: (http:\/\/127\.0\.0\.1:\d+)/.exec(out);
-        if (m) resolve(m[1]);
-      });
-      mock.on('exit', (code) => reject(new Error(`모의 서버가 끝났습니다(${code}): ${out}`)));
-    });
+    ({ proc: mock, url } = await startMock({ UPSTREAM: up }));
   });
   after(() => {
     mock?.kill();
@@ -96,5 +103,38 @@ describe('모의 서버: UPSTREAM 모델의 답 검사', () => {
 
   it('스트리밍이 아닌 답도 헤더 전에 403 tool_call_blocked로 막는다', async () => {
     await assert.rejects(ask('json shell'), (e: unknown) => e instanceof LlmError && e.status === 403 && e.blockedCalls?.[0] === 'run_shell');
+  });
+});
+
+describe('모의 서버: 각본 모델과 업무 프로필', () => {
+  let mock: ChildProcess;
+  let url = '';
+  before(async () => {
+    ({ proc: mock, url } = await startMock({}));
+  });
+  after(() => mock?.kill());
+
+  const tool = (name: string) => ({ type: 'function' as const, function: { name, description: 'd', parameters: { type: 'object' } } });
+  /** 서비스 IO 질문의 첫 툴 호출. skills는 시스템 프롬프트의 스킬 목록 */
+  const firstCall = async (skills: string[]) => {
+    const system = ['하네스', '## 스킬', '아래는 쓸 수 있는 스킬 목록입니다.', '', ...skills.map((n) => `- ${n}: 설명`)].join('\n');
+    const r = await streamChat(
+      { baseUrl: url, model: 'm', idleTimeoutMs: 5000 },
+      [
+        { role: 'system', content: system },
+        { role: 'user', content: '주문취소 서비스의 입력 필드를 알려줘' },
+      ],
+      [tool('load_skill'), tool('io_search_service'), tool('io_get_service_io')],
+      {},
+    );
+    return r.toolCalls.map((c) => [c.function.name, JSON.parse(c.function.arguments)]);
+  };
+
+  it('스킬 목록에 legacy-service-io가 있으면 먼저 읽는다', async () => {
+    assert.deepEqual(await firstCall(['legacy-service-io', 'commit-message']), [['load_skill', { name: 'legacy-service-io' }]]);
+  });
+
+  it('프로필이 그 스킬을 뺐으면(배치 개발) 읽지 않고 바로 검색한다', async () => {
+    assert.deepEqual(await firstCall(['mybatis-mapper-rules', 'commit-message']), [['io_search_service', { keyword: '주문취소' }]]);
   });
 });

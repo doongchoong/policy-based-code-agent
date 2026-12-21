@@ -10,7 +10,27 @@
   "exec": {
     "level": "tasks",
     "tasks": [
-      { "name": "test", "description": "단위 테스트를 돌린다", "command": "npm test", "requires": ["npm"], "timeoutSec": 600 }
+      { "name": "test", "description": "단위 테스트를 돌린다", "command": "npm test", "requires": ["npm"], "timeoutSec": 600 },
+      { "name": "batch_test", "description": "배치 모듈의 단위 테스트를 돌린다. 배치 코드를 고친 뒤에 쓴다", "command": "mvn -q -pl batch test", "requires": ["mvn"], "timeoutSec": 900 }
     ]
-  }
+  },
+  "profiles": [
+    {
+      "name": "backend",
+      "title": "서버 개발",
+      "description": "API 서버 코드",
+      "default": true,
+      "instructions": "- 컨트롤러에는 요청 검사와 서비스 호출만 둔다. 업무 규칙은 서비스에 둔다.\n- 고친 코드에는 단위 테스트를 함께 고치거나 더한다.",
+      "skills": ["java-review", "test-first"],
+      "tasks": ["test"]
+    },
+    {
+      "name": "batch",
+      "title": "배치 개발",
+      "description": "정해진 시각에 도는 대량 처리 작업",
+      "instructions": "- 배치 작업은 다시 돌려도 결과가 같게 짠다(이미 처리한 건은 건너뜀).\n- 건마다 커밋하지 않고 정해진 묶음 크기로 커밋한다.",
+      "skills": ["test-first"],
+      "tasks": ["batch_test"]
+    }
+  ]
 }

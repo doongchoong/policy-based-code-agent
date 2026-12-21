@@ -277,7 +277,7 @@ POST /v1/chat/completions 를 받으면
 
 ## 3. C1 원격 설정: GET {configUrl}
 
-새 대화의 첫 질문 때 한 번 부릅니다. 5초 안에 2xx와 JSON 객체를 돌려주세요. 받지 못하거나 값 하나라도 규격에 맞지 않으면 확장은 대화를 시작하지 않습니다.
+새 대화의 첫 질문 때 한 번 부릅니다. 업무 프로필 목록을 받은 적이 없는 워크스페이스에서는 패널을 열 때, 원격 설정 주소나 토큰을 바꾸면 그때도 한 번 부릅니다(목록만 읽고, 받지 못해도 알리지 않음). 5초 안에 2xx와 JSON 객체를 돌려주세요. 받지 못하거나 값 하나라도 규격에 맞지 않으면 확장은 대화를 시작하지 않습니다.
 
 ### 요청
 
@@ -326,9 +326,11 @@ Content-Type: application/json; charset=utf-8
   | 양수(0보다 큰 수) | `maxIterations`, `maxToolResultChars`, `requestTimeoutSec`, `checkoutTimeoutSec` |
   | 0 이상 정수 | `contextWindowTokens`, `contextTrimTokens`, `newChatSuggestTokens`, `sessionKeepCount`, `sessionKeepDays` |
   | 객체(하위 키는 [서버 규격 12장](server-spec.md#12-실행-권한)) | `exec` |
+  | 객체 목록(하위 키는 [서버 규격 6장 "업무 프로필"](server-spec.md#업무-프로필)) | `profiles` |
 
 - 표에 없는 키는 무시합니다. 새 키를 먼저 내려 줘도 옛 확장이 깨지지 않습니다.
 - 캐시 헤더는 보지 않습니다. 대화마다 새로 요청합니다.
+- 응답은 사람(토큰)마다 같아야 합니다. 확장은 워크스페이스를 알리지 않으므로, 업무 유형에 따라 달라지는 지침은 `profiles`로 주고 개발자가 고르게 합니다.
 
 ### 실패와 확장의 동작
 

@@ -29,6 +29,8 @@ export interface SessionRecord {
   /** 저장할 때의 세션 한도(토큰)와 출처. 다시 열면 질문하기 전에도 %를 보여 주고 한도를 넘었는지 미리 본다 */
   contextWindow?: number;
   contextSource?: 'policy' | 'setting' | 'model';
+  /** 이 대화가 시작할 때 쓴 업무 프로필 이름('' = 프로필 없이). 다시 열면 그 프로필로 이어 간다. 없으면 지금 고른 것 */
+  profile?: string;
   /** 화면 기록 */
   transcript: TranscriptItem[];
 }

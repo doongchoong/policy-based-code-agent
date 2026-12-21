@@ -2,7 +2,9 @@
 // 키 목록·기본값·검사·원격 설정 합치기는 모두 core/settings.ts에 있다. 값을 어디에 두는지는 IDE가 정한다(SettingsStore).
 
 import type { KeepPolicy } from '../core/sessions';
+import type { Profile } from '../core/profiles';
 import {
+  fetchProfiles,
   keepPolicy,
   normalizeSettings,
   readEndpoints,
@@ -55,5 +57,10 @@ export class LocalConfig {
   /** 대화를 시작할 때 설정을 정한다(원격 설정 합치기, 모델 고르기는 core). */
   load(token: string | undefined, opts: Omit<ResolveOptions, 'label'> = {}): Promise<AgentConfig> {
     return resolveConfig(this.raw(), token, { ...opts, label: settingId });
+  }
+
+  /** 원격 설정의 업무 프로필 목록만(첫 질문 전에 패널에 보이려고). 못 받으면 undefined */
+  profiles(token: string | undefined, opts: Omit<ResolveOptions, 'label'> = {}): Promise<Profile[] | undefined> {
+    return fetchProfiles(this.raw(), token, { ...opts, label: settingId });
   }
 }

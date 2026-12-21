@@ -3,6 +3,7 @@
 // 하위 에이전트는 읽기 전용 툴(Tool.readOnly)만 쓰고, 파일을 고치거나 다시 하위 에이전트를 부르지 못한다.
 // IDE에 의존하지 않는다.
 import { Agent, type ChatFn, type Tool } from './agent';
+import { guideSections, type SystemPromptParts } from './harness';
 import { abortError, type ToolCall } from './types';
 
 export const SUBAGENT_TOOL = 'explore';
@@ -18,10 +19,8 @@ export const SUBAGENT_HARNESS = `당신은 상위 코드 에이전트가 맡긴 
 - 상위 에이전트는 이 보고만 본다. 상위 대화의 내용은 모르므로, 맡은 글에 없는 것은 추측하지 말고 모른다고 쓴다.
 - 보고는 한국어로 간결하게 한다.`;
 
-export function buildSubagentPrompt(workspaceName: string, agentsMd?: string): string {
-  const parts = [SUBAGENT_HARNESS, `작업 폴더: ${workspaceName}`];
-  if (agentsMd?.trim()) parts.push(`## 프로젝트 지침 (AGENTS.md)\n\n${agentsMd.trim()}`);
-  return parts.join('\n\n');
+export function buildSubagentPrompt(workspaceName: string, agentsMd?: string, profile?: SystemPromptParts['profile']): string {
+  return [SUBAGENT_HARNESS, `작업 폴더: ${workspaceName}`, ...guideSections(profile, agentsMd)].join('\n\n');
 }
 
 /** 하위 에이전트가 쓸 툴: 읽기 전용이고, 하위 에이전트 툴 자신은 뺀다. */

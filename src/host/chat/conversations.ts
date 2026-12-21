@@ -71,6 +71,7 @@ export class Conversations implements ChatFeature {
           history,
           summarized: session ? session.agent.hasSummaries : convo.restored?.summarized === true,
           ...convo.usage.toSaved(),
+          ...(convo.profile !== undefined ? { profile: convo.profile } : {}),
           transcript: convo.transcript.items,
         });
         saved = true;

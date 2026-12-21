@@ -7,6 +7,7 @@ import { tokenGetterFor } from '../../core/llm';
 import { McpClient, toAgentTools, type HttpOptions } from '../../core/mcp';
 import { createOpenFileTool } from '../../core/openFile';
 import { PathGuard } from '../../core/pathGuard';
+import { filterByProfile, type Profile } from '../../core/profiles';
 import { effectiveEditMode, type EditMode } from '../../core/policy/edit';
 import { resolveContextWindow } from '../../core/settings';
 import { fetchSkillBody, fetchSkillIndex, loadSkillTool, type SkillIndex } from '../../core/skills';
@@ -24,6 +25,7 @@ import type { RunConfirmPrompter } from '../runConfirm';
 import { availableExec, createRunTool, withRunConfirm } from '../runTask';
 import { createLocalTools } from '../tools';
 import type { EditModeView } from './editModeView';
+import type { ProfileView } from './profileView';
 import type { PanelPort } from './panelPort';
 import { statusMessage, type ChatState, type Conversation, type Session } from './state';
 import type { UsageView } from './usageView';
@@ -39,6 +41,7 @@ export interface SessionFactoryDeps {
   checkout: CheckoutPrompter;
   runConfirm: RunConfirmPrompter;
   editMode: EditModeView;
+  profiles: ProfileView;
   usage: UsageView;
 }
 
@@ -53,6 +56,10 @@ export class SessionFactory {
     const { ide, editMode } = this.d;
     const { log } = ide;
     const config = await this.d.config.load(token, { signal, log: (line) => log.info(line) });
+    // 업무 프로필: 새 대화는 개발자가 고른 것(워크스페이스마다 기억), 다시 연 대화는 그 대화가 시작할 때 쓴 것.
+    // 지침을 더하고 보여 줄 스킬·실행 작업을 좁히기만 한다.
+    const profile = this.d.profiles.pick(config.profiles ?? [], convo.profile);
+    const guide = profile ? { title: profile.title, instructions: profile.instructions } : undefined;
     const guard = new PathGuard(folder.root, config.blockedPaths);
     // 할 수 있는 일: 원격 설정이 목록을 주면 그것만, 없으면 전부(끈 툴은 빼고).
     const policy: ToolPolicy = { allowed: config.allowedTools, disabled: config.disabledTools };
@@ -82,10 +89,10 @@ export class SessionFactory {
       createOpenFileTool(new HostEditorOpener(guard, ide.docs, ide.workbench)),
     );
     // 실행 권한(원격 설정의 exec): PC에 도구가 없는 작업은 빼고 개발자에게 알린다.
-    const run = this.runTool(config, folder.root, guard, mode);
+    const run = this.runTool(config, folder.root, guard, mode, profile);
     if (run) local.push(run);
     // 끈 로컬 툴과 하위 에이전트 툴의 이름도 MCP 툴이 쓰지 못하게 잡아 둔다.
-    const ext = await this.loadServerTools(config, signal, convo.id, new Set([...local.map((t) => t.name), SUBAGENT_TOOL]), policy, mode);
+    const ext = await this.loadServerTools(config, signal, convo.id, new Set([...local.map((t) => t.name), SUBAGENT_TOOL]), policy, mode, profile);
     // 허용하지 않은 툴은 모델에게 주지 않는다(툴 목록에 없으면 모델은 그런 기능이 있는 줄 모른다).
     const { tools, dropped } = pickTools([...local, ...ext.tools], policy);
     editMode.sessionTools(
@@ -104,7 +111,7 @@ export class SessionFactory {
             return hooks.chat;
           },
           tools: subTools,
-          systemPrompt: buildSubagentPrompt(folder.name, agentsMd),
+          systemPrompt: buildSubagentPrompt(folder.name, agentsMd, guide),
           maxIterations: config.maxIterations,
           maxToolResultChars: config.maxToolResultChars,
           onToolStart: (c) => hooks.subToolStart?.(c),
@@ -117,6 +124,7 @@ export class SessionFactory {
     const prompt: SystemPromptParts = {
       workspaceName: folder.name,
       harness: config.harness,
+      ...(guide ? { profile: guide } : {}),
       agentsMd,
       skills: ext.skills?.skills,
     };
@@ -136,11 +144,14 @@ export class SessionFactory {
       prompt,
       tools,
       skillsVersion: ext.skills?.version,
+      ...(profile ? { profile: profile.name } : {}),
       toolLabels: ext.labels,
       // 다시 연 대화면 저장해 둔 크기에서 시작한다(한도를 넘은 대화면 첫 요청부터 막는다).
       usage: convo.usage,
       hooks,
     };
+    // 대화가 끝까지 같은 프로필을 쓰도록 적어 둔다(저장해 두고 다시 열 때 읽는다).
+    convo.profile = profile?.name ?? '';
     this.d.port.post(statusMessage(session));
     // 컨텍스트 크기는 기다리지 않고 찾는다(못 찾으면 패널은 토큰 수만 보여 줌). 크기를 아는 대화는 첫 요청 전에 기다린다.
     session.usage.start(
@@ -157,10 +168,13 @@ export class SessionFactory {
   }
 
   /** 실행 툴(run_task). 실행 권한이 꺼져 있거나 PC에 도구가 하나도 없으면 undefined */
-  private runTool(config: AgentConfig, root: string, guard: PathGuard, mode: () => EditMode): Tool | undefined {
+  private runTool(config: AgentConfig, root: string, guard: PathGuard, mode: () => EditMode, profile: Profile | undefined): Tool | undefined {
     if (config.exec.level === 'off') return undefined;
     const { log } = this.d.ide;
-    const { exec, missing } = availableExec(config.exec, (name) => findProgram(name, root));
+    // 업무 프로필이 정한 작업만 보여 준다(권한은 그대로, 보이는 것만 좁힘).
+    const shown = filterByProfile(config.exec.tasks, profile?.tasks);
+    if (shown.missing.length) log.warn(`업무 프로필(${profile?.name})의 실행 작업 가운데 정책에 없는 것: ${shown.missing.join(', ')}`);
+    const { exec, missing } = availableExec({ ...config.exec, tasks: shown.kept }, (name) => findProgram(name, root));
     for (const m of missing) {
       log.warn(`실행 권한: ${m.what}에 필요한 도구가 없음: ${m.tools.join(', ')}`);
       this.d.port.notice(`${m.what}에 필요한 도구(${m.tools.join(', ')})를 PC에서 찾지 못해 모델에게 주지 않습니다. 도구를 설치하거나 관리자에게 문의하세요.`);
@@ -194,6 +208,7 @@ export class SessionFactory {
     reserved: Set<string>,
     policy: ToolPolicy,
     mode: () => EditMode,
+    profile: Profile | undefined,
   ): Promise<{ skills?: SkillIndex; tools: Tool[]; labels: Record<string, string> }> {
     const { port } = this.d;
     const { log, tokens } = this.d.ide;
@@ -219,6 +234,10 @@ export class SessionFactory {
     if (signal.aborted) throw abortError();
 
     if (skills.status === 'fulfilled' && skills.value) {
+      // 업무 프로필이 정한 스킬만 보여 준다. load_skill도 이 목록 밖은 읽지 않는다.
+      const shown = filterByProfile(skills.value.skills, profile?.skills);
+      if (shown.missing.length) log.warn(`업무 프로필(${profile?.name})의 스킬 가운데 받은 목록에 없는 것: ${shown.missing.join(', ')}`);
+      skills.value.skills = shown.kept;
       out.skills = skills.value;
       if (skills.value.skills.length) {
         out.tools.push(loadSkillTool(skills.value.skills, (name, s) => fetchSkillBody(skillsUrl, name, skillsHttp, s)));

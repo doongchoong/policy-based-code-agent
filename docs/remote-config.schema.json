@@ -57,6 +57,63 @@
       "description": "하네스 버전. 실행 기록과 머리줄에 남는다. 빈 글은 주지 않은 것으로 본다.",
       "type": "string"
     },
+    "profiles": {
+      "description": "업무 프로필. 개발자가 패널에서 고르고 새 대화부터 적용한다. 지침을 더하고 보여 줄 스킬·실행 작업을 좁히기만 한다(권한은 그대로). name은 겹치지 않게, default: true는 하나만.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "title",
+          "instructions"
+        ],
+        "properties": {
+          "name": {
+            "description": "고유 이름. 실행 기록에 남는다.",
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+          },
+          "title": {
+            "description": "패널에 보일 이름.",
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "description": "고르는 목록에 보일 설명.",
+            "type": "string"
+          },
+          "instructions": {
+            "description": "시스템 프롬프트에 넣을 지침. 2만 자까지 쓴다.",
+            "type": "string",
+            "minLength": 1
+          },
+          "skills": {
+            "description": "보여 줄 스킬 이름. 없으면 모두, 빈 목록이면 없음.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "tasks": {
+            "description": "보여 줄 실행 작업 이름(exec.tasks). 없으면 모두, 빈 목록이면 없음.",
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "default": {
+            "description": "고르지 않았을 때 쓸 프로필.",
+            "type": "boolean",
+            "enum": [
+              true
+            ]
+          }
+        }
+      }
+    },
     "sessionHeader": {
       "description": "대화 ID 헤더의 이름. 확장이 대화마다 만든 ID를 이 이름의 헤더로 모델·스킬·MCP 요청에 싣는다. 빈 글은 주지 않은 것으로 본다.",
       "type": "string"
