@@ -929,7 +929,7 @@ x-session-id: code-agent-6f1c2a9e-3b7d-4c1e-9a52-0d8e7f6a1b2c
 | `GET /v1/models` | L1 | 모델 하나를 돌려줍니다 |
 | `POST /v1/chat/completions` | L2 | 정책을 검사한 뒤(`policyViolation`), 정해 둔 각본대로 SSE로 답합니다(`streamCompletion`). `UPSTREAM`으로 넘길 때는 모델의 답도 검사합니다(`relayChecked`) |
 | `GET /skills`, `GET /skills/{name}` | S1, S2 | 지어낸 예시 스킬 세 개 |
-| `POST /mcp` | M1, M2 | 지어낸 조회 툴 두 개(`handleMcp`). `GET`에는 405 |
+| `POST /mcp` | M1, M2 | 지어낸 조회 툴 여섯 개(`handleMcp`): 서비스 IO(`io_*`), 표준 용어 사전(`dict_*`), DB 스키마(`db_*`). `GET`에는 405 |
 
 실제로 세울 때 시작점으로 쓸 샘플은 [server-sample/](../server-sample/README.md)에 있습니다. 파이썬 게이트웨이와 LiteLLM으로 C1·L1·L2·S1·S2를 받고, 이 장의 점검표를 그대로 통과합니다.
 

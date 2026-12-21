@@ -3,12 +3,15 @@
 //   /v1/models, /v1/chat/completions   LLM API(OpenAI 호환)          → codeAgent.llmUrl = http://127.0.0.1:4000
 //   /config                            원격 설정(업무 프로필 예시 둘 포함) → codeAgent.configUrl = http://127.0.0.1:4000/config
 //   /skills, /skills/{name}            스킬 목록과 SKILL.md 본문(지어낸 예시) → codeAgent.skillsUrl = http://127.0.0.1:4000/skills
-//   /mcp                               MCP 2026-07-28(무상태) 서버 흉내. 지어낸 "서비스 IO" 조회 툴 2개 → codeAgent.mcpUrl
+//   /mcp                               MCP 2026-07-28(무상태) 서버 흉내. 지어낸 조회 툴 6개 → codeAgent.mcpUrl
+//                                      서비스 IO(io_*), 표준 용어 사전(dict_*: 용어 → 변수명·컬럼명), DB 스키마(db_*: 구조만)
 // 모델은 두 가지 중 하나:
 //   npm run mock                                             각본대로 움직이는 가짜 모델
 //     glob → read_file → (질문에 "고쳐/수정/바꿔"가 있으면) plan_edits → edit_file
 //     질문에 "서비스/전문/IO"가 있으면 load_skill → io_search_service → io_get_service_io
 //     (load_skill은 스킬 목록에 legacy-service-io가 있을 때만. 업무 프로필 "배치 개발"은 이 스킬이 없어 바로 검색)
+//     질문에 "○○ 테이블"이 있으면 db_search_tables → db_get_table, 금액·번호·코드 등으로 끝나는 한글 용어와
+//     "변수/컬럼/이름/추가"가 있으면 dict_make_names(예: "금일결제금액 컬럼을 주문 테이블에 추가하려면?")
 //   UPSTREAM=https://opencode.ai/inference/go/openai npm run mock
 //     LLM 요청만 그 서버로 넘긴다(확장이 보낸 Authorization·세션 헤더를 그대로 전달). 스킬·MCP는 여기서 답한다.
 //     실제 모델이 스킬과 MCP 툴을 어떻게 쓰는지 볼 수 있다. MODEL로 모델 이름을 바꾼다.
@@ -145,6 +148,128 @@ const SERVICES = [
 ];
 const SYNCED = '2026-12-18 02:00 동기화 사본';
 
+// ───────────── 지어낸 표준 용어 사전 (MCP 툴) ─────────────
+// 이름은 모델이 아니라 사전이 만든다: 용어를 표준 단어로 나누고(긴 단어부터), 단어마다 영문 약어를 붙인다.
+// 등록된 표준 용어면 그 이름을 그대로 쓰고(낱말로 나눈 것과 다를 수 있음), 맨 끝 단어(분류어)가 도메인(타입·길이)을 정한다.
+// 사전에 없는 말이 있으면 이름을 만들지 않는다(모델이 지어내지 않게).
+const WORDS = {
+  금일: 'tdy', 전일: 'prv', 결제: 'stlt', 주문: 'ord', 고객: 'cust', 계좌: 'acnt', 취소: 'cncl', 사유: 'rsn',
+  수단: 'mthd', 상태: 'stat', 마감: 'close', 매수: 'buy', 매도: 'sell', 체결: 'cntr', 사업자: 'bzpr', 등록: 'reg',
+  금액: 'amt', 수량: 'qty', 번호: 'no', 코드: 'cd', 일자: 'dt', 일시: 'dtm', 명: 'nm', 여부: 'yn',
+};
+/** 분류어(맨 끝 단어) → 도메인 */
+const DOMAINS = {
+  금액: 'NUMBER(18)', 수량: 'NUMBER(15)', 번호: 'VARCHAR2(20)', 코드: 'VARCHAR2(10)', 일자: 'CHAR(8) YYYYMMDD',
+  일시: 'CHAR(14) YYYYMMDDHH24MISS', 명: 'VARCHAR2(100)', 여부: 'CHAR(1) Y/N',
+};
+/** 등록된 표준 용어: 낱말을 이은 것과 이름이 다른 것(사업자등록번호 → bzpr_reg_no가 아니라 brno) */
+const TERMS = { 사업자등록번호: { name: 'brno', domain: '번호' }, 고객번호: { name: 'cust_no', domain: '번호' } };
+/** 금칙어·비슷한 말 → 표준 단어 */
+const SYNONYMS = { 당일: '금일', 오늘: '금일', 결재: '결제', 가격: '금액', 날짜: '일자', 구분: '코드' };
+const DICT_SYNCED = '표준 용어 사전 2026-12-18 판';
+const DICT_MAX = 50;
+
+const camel = (snake) => snake.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+
+/** 용어 하나를 이름으로. 사전에 없는 말이 있으면 name 없이 unknown만 */
+function makeName(term) {
+  const t = String(term ?? '').replace(/\s+/g, '');
+  if (TERMS[t]) return { term: t, name: TERMS[t].name, how: '등록된 표준 용어', domain: TERMS[t].domain, replaced: [], unknown: [] };
+  const keys = [...Object.keys(WORDS), ...Object.keys(SYNONYMS)].sort((a, b) => b.length - a.length);
+  const words = [];
+  const replaced = [];
+  const unknown = [];
+  let miss = '';
+  for (let i = 0; i < t.length; ) {
+    const k = keys.find((w) => t.startsWith(w, i));
+    if (!k) {
+      miss += t[i++];
+      continue;
+    }
+    if (miss) unknown.push(miss), (miss = '');
+    const word = SYNONYMS[k] ?? k;
+    if (SYNONYMS[k]) replaced.push(`${k}→${word}`);
+    words.push(word);
+    i += k.length;
+  }
+  if (miss) unknown.push(miss);
+  const last = words.at(-1);
+  if (unknown.length || !words.length) return { term: t, unknown: unknown.length ? unknown : [t], replaced, words };
+  return { term: t, name: words.map((w) => WORDS[w]).join('_'), how: words.map((w) => `${w}(${WORDS[w]})`).join('+'), domain: DOMAINS[last] ? last : undefined, replaced, unknown };
+}
+
+function makeNamesText(terms) {
+  const lines = terms.map((term) => {
+    const r = makeName(term);
+    if (!r.name) return `${r.term} → 이름을 만들지 못함 | 사전에 없는 말: ${r.unknown.join(', ')}. 이름을 지어내지 말고 개발자에게 알리세요.`;
+    const domain = r.domain ? `도메인 ${r.domain} ${DOMAINS[r.domain]}` : '도메인 없음(맨 끝 단어가 금액·번호·코드 같은 분류어가 아님. 개발자에게 확인)';
+    const fixed = r.replaced.length ? ` | 표준어로 바꿈: ${r.replaced.join(', ')}` : '';
+    return `${r.term} → ${r.name} | 자바 ${camel(r.name)} | 컬럼 ${r.name.toUpperCase()} | ${r.how} | ${domain}${fixed}`;
+  });
+  return `${lines.join('\n')}\n(기준: ${DICT_SYNCED})`;
+}
+
+/** 한글 단어·용어, 영문 약어, 이미 있는 이름(tdy_stlt_amt, tdyStltAmt)으로 찾는다. */
+function lookupText(keyword) {
+  const kw = String(keyword ?? '').trim();
+  const byAbbr = Object.fromEntries(Object.entries(WORDS).map(([ko, en]) => [en, ko]));
+  const termByName = Object.fromEntries(Object.entries(TERMS).map(([ko, t]) => [t.name, ko]));
+  const out = [];
+  // 이미 있는 이름: 약어마다 한글로
+  const parts = kw.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase().split('_').filter(Boolean);
+  if (termByName[parts.join('_')]) out.push(`${kw} = ${termByName[parts.join('_')]}(등록된 표준 용어)`);
+  else if (parts.length > 1 && parts.every((x) => byAbbr[x])) out.push(`${kw} = ${parts.map((x) => byAbbr[x]).join('')} (${parts.map((x) => `${x}=${byAbbr[x]}`).join(', ')})`);
+  for (const [ko, en] of Object.entries(WORDS)) {
+    if (ko === kw || en === kw.toLowerCase() || (kw.length > 1 && ko.includes(kw))) out.push(`표준 단어 ${ko} = ${en}${DOMAINS[ko] ? `(분류어, 도메인 ${DOMAINS[ko]})` : ''}`);
+  }
+  for (const [ko, t] of Object.entries(TERMS)) if (kw.length > 1 && (ko.includes(kw) || t.name === kw.toLowerCase())) out.push(`표준 용어 ${ko} = ${t.name}`);
+  for (const [bad, good] of Object.entries(SYNONYMS)) if (bad === kw) out.push(`${bad}: 표준어가 아님 → ${good}(${WORDS[good]})`);
+  return out.length ? `${[...new Set(out)].join('\n')}\n(기준: ${DICT_SYNCED})` : undefined;
+}
+
+// ───────────── 지어낸 DB 스키마 (MCP 툴) ─────────────
+// 구조(메타 정보)만 준다. 데이터 행은 다루지 않는다(운영 DB가 아니라 메타 정보를 모은 곳에서 읽는다고 본다).
+const TABLES = [
+  {
+    name: 'TB_ORD',
+    comment: '주문',
+    columns: [
+      ['ORD_NO', 'VARCHAR2(20)', 'N', 'PK', '주문번호'],
+      ['CUST_NO', 'VARCHAR2(20)', 'N', '', '고객번호'],
+      ['ORD_DT', 'CHAR(8)', 'N', '', '주문일자'],
+      ['ORD_STAT_CD', 'VARCHAR2(10)', 'N', '', '주문상태코드 10 접수, 20 결제, 30 마감, 90 취소'],
+      ['ORD_AMT', 'NUMBER(18)', 'N', '', '주문금액'],
+      ['CLOSE_DTM', 'CHAR(14)', 'Y', '', '마감일시'],
+    ],
+    indexes: ['PK_TB_ORD (ORD_NO)', 'IX_TB_ORD_01 (CUST_NO, ORD_DT)'],
+  },
+  {
+    name: 'TB_ORD_CNCL_HIST',
+    comment: '주문취소이력',
+    columns: [
+      ['ORD_NO', 'VARCHAR2(20)', 'N', 'PK', '주문번호'],
+      ['CNCL_SEQ', 'NUMBER(5)', 'N', 'PK', '취소순번'],
+      ['CNCL_DTM', 'CHAR(14)', 'N', '', '취소일시'],
+      ['CNCL_RSN_CD', 'VARCHAR2(10)', 'N', '', '취소사유코드 01 고객요청, 02 재고부족'],
+      ['USER_ID', 'VARCHAR2(12)', 'N', '', '처리자 ID'],
+    ],
+    indexes: ['PK_TB_ORD_CNCL_HIST (ORD_NO, CNCL_SEQ)'],
+  },
+  {
+    name: 'TB_STLT',
+    comment: '결제',
+    columns: [
+      ['STLT_NO', 'VARCHAR2(20)', 'N', 'PK', '결제번호'],
+      ['ORD_NO', 'VARCHAR2(20)', 'N', '', '주문번호'],
+      ['STLT_MTHD_CD', 'VARCHAR2(10)', 'N', '', '결제수단코드 01 카드, 02 계좌이체'],
+      ['STLT_AMT', 'NUMBER(18)', 'N', '', '결제금액'],
+      ['STLT_DTM', 'CHAR(14)', 'N', '', '결제일시'],
+    ],
+    indexes: ['PK_TB_STLT (STLT_NO)', 'IX_TB_STLT_01 (ORD_NO)'],
+  },
+];
+const DB_SYNCED = '메타 정보 2026-12-18 02:00 사본';
+
 const MCP_TOOLS = [
   {
     name: 'io_search_service',
@@ -158,6 +283,38 @@ const MCP_TOOLS = [
     title: '서비스 IO 상세',
     description: '서비스 ID로 입력·출력 필드 정의를 가져옵니다. 정확한 ID가 필요합니다(io_search_service로 찾기).',
     inputSchema: { type: 'object', properties: { serviceId: { type: 'string', description: '예: SVC_ORD_001' } }, required: ['serviceId'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'dict_make_names',
+    title: '표준 용어로 이름 만들기',
+    description: `한글 업무 용어를 표준 단어로 나눠 변수명·컬럼명을 만듭니다(예: 금일결제금액 → tdy_stlt_amt, 자바 tdyStltAmt). 변수명·컬럼명을 새로 지을 때는 반드시 이것을 쓰고 결과의 이름을 그대로 쓰세요. 도메인(타입·길이)도 알려 줍니다. 사전에 없는 말이 있으면 이름을 지어내지 말고 개발자에게 알리세요. 한 번에 ${DICT_MAX}개까지.`,
+    inputSchema: {
+      type: 'object',
+      properties: { terms: { type: 'array', items: { type: 'string' }, description: '한글 용어 목록. 예: ["금일결제금액", "고객번호"]' } },
+      required: ['terms'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'dict_lookup',
+    title: '표준 단어 찾기',
+    description: '표준 단어·용어를 찾습니다. 한글(예: 결제), 영문 약어(예: stlt), 이미 있는 이름(예: tdy_stlt_amt, tdyStltAmt)으로 찾을 수 있습니다. 코드에 있는 이름의 뜻을 알아볼 때 씁니다.',
+    inputSchema: { type: 'object', properties: { keyword: { type: 'string', description: '한글 단어, 영문 약어, 또는 이름' } }, required: ['keyword'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'db_search_tables',
+    title: 'DB 테이블 검색',
+    description: '테이블 이름·설명이나 컬럼 이름·설명 일부로 테이블을 찾습니다. 구조(메타 정보)만 다루며 데이터는 조회하지 않습니다. 최대 20건.',
+    inputSchema: { type: 'object', properties: { keyword: { type: 'string', description: '예: 주문, 결제금액, STLT_AMT' } }, required: ['keyword'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'db_get_table',
+    title: 'DB 테이블 상세',
+    description: '테이블 이름으로 컬럼(이름·타입·NULL 여부·PK·설명)과 인덱스를 가져옵니다. 정확한 이름이 필요합니다(db_search_tables로 찾기). 데이터는 주지 않습니다.',
+    inputSchema: { type: 'object', properties: { table: { type: 'string', description: '예: TB_ORD' } }, required: ['table'] },
     annotations: { readOnlyHint: true },
   },
 ];
@@ -237,6 +394,37 @@ function callMcpTool(name, args) {
     if (!s) return text('서비스를 찾을 수 없습니다. io_search_service로 먼저 검색하세요.', true);
     const rows = (list) => list.map(([f, t, req, d]) => `${f} ${t}${req === 'Y' ? ' 필수' : ''} ${d}`).join('\n');
     return text(`${s.id} ${s.name}\n[입력]\n${rows(s.input)}\n[출력]\n${rows(s.output)}\n(기준: ${SYNCED})`);
+  }
+  if (name === 'dict_make_names') {
+    const terms = Array.isArray(args.terms) ? args.terms.filter((t) => typeof t === 'string' && t.trim()) : [];
+    if (!terms.length) return text('terms가 비어 있습니다. 한글 용어 목록(예: ["금일결제금액"])으로 다시 부르세요.', true);
+    if (terms.length > DICT_MAX) return text(`한 번에 ${DICT_MAX}개까지입니다. 나눠서 부르세요.`, true);
+    return text(makeNamesText(terms));
+  }
+  if (name === 'dict_lookup') {
+    const found = lookupText(args.keyword);
+    return found ? text(found) : text(`"${String(args.keyword ?? '')}"에 맞는 표준 단어가 없습니다. 지어내지 말고 개발자에게 알리세요.`, true);
+  }
+  if (name === 'db_search_tables') {
+    const kw = String(args.keyword ?? '').trim().toUpperCase();
+    if (!kw) return text('keyword가 비어 있습니다. 업무 이름(예: 주문)이나 컬럼 이름으로 다시 검색하세요.', true);
+    const hits = TABLES.map((t) => ({ t, cols: t.columns.filter(([n, , , , c]) => n.includes(kw) || c.includes(kw)) })).filter(
+      ({ t, cols }) => t.name.includes(kw) || t.comment.includes(kw) || cols.length,
+    );
+    if (!hits.length) return text(`"${kw}"(으)로 찾은 테이블이 없습니다. 다른 이름으로 검색하세요.`, true);
+    // 테이블 이름·설명이 맞으면 테이블만, 컬럼만 맞으면 맞은 컬럼(5개까지)도 보인다.
+    const lines = hits.slice(0, 20).map(({ t, cols }) => {
+      const byTable = t.name.includes(kw) || t.comment.includes(kw);
+      const shown = cols.slice(0, 5).map(([n, , , , c]) => `${n} ${c.split(' ')[0]}`).join(', ');
+      return `${t.name} ${t.comment} (컬럼 ${t.columns.length}개)${byTable ? '' : ` 맞은 컬럼: ${shown}${cols.length > 5 ? ' …' : ''}`}`;
+    });
+    return text(`${hits.length}건:\n${lines.join('\n')}\n정확한 이름으로 db_get_table을 부르세요. (기준: ${DB_SYNCED})`);
+  }
+  if (name === 'db_get_table') {
+    const t = TABLES.find((x) => x.name === String(args.table ?? '').trim().toUpperCase());
+    if (!t) return text('테이블을 찾을 수 없습니다. db_search_tables로 먼저 검색하세요.', true);
+    const cols = t.columns.map(([n, type, nullable, pk, c]) => `${n} ${type}${nullable === 'N' ? ' NOT NULL' : ''}${pk ? ` ${pk}` : ''} ${c}`).join('\n');
+    return text(`${t.name} ${t.comment}\n[컬럼]\n${cols}\n[인덱스]\n${t.indexes.join('\n')}\n(구조만, 데이터는 주지 않음. 기준: ${DB_SYNCED})`);
   }
   return undefined;
 }
@@ -474,6 +662,39 @@ function decide(messages, toolNames) {
   const exchanges = exchangesSinceUser(messages);
   const last = exchanges.at(-1);
   const find = (name) => exchanges.filter((e) => e.name === name).at(-1);
+
+  // 이름·테이블 질문: "○○ 테이블"이 있으면 DB 스키마로 찾고, 한글 용어(금액·번호·코드… 로 끝남)가 있으면 사전으로 이름을 만든다.
+  // 예: "금일결제금액 컬럼을 주문 테이블에 추가하려면?" → db_search_tables → db_get_table → dict_make_names → 정리
+  const ask = lastUserText(messages);
+  const terms = [...new Set(ask.match(/[가-힣]+(?:금액|수량|번호|코드|일자|일시|여부)/g) ?? [])];
+  const tableKw = /([가-힣A-Za-z_]+)\s*테이블/.exec(ask)?.[1];
+  const wantsNames = terms.length > 0 && /변수|컬럼|이름|추가/.test(ask) && toolNames.has('dict_make_names');
+  const wantsTable = Boolean(tableKw) && toolNames.has('db_search_tables') && toolNames.has('db_get_table');
+  if (wantsNames || wantsTable) {
+    const searched = find('db_search_tables');
+    const table = find('db_get_table');
+    const named = find('dict_make_names');
+    if (wantsTable && !searched) return { text: `"${tableKw}" 테이블을 찾습니다.\n`, call: ['db_search_tables', { keyword: tableKw }] };
+    if (wantsTable && !table) {
+      const name = /TB_[A-Z_]+/.exec(searched.result)?.[0];
+      if (!name) return { text: `테이블을 찾지 못했습니다. ${searched.result}` };
+      return { text: `${name}의 컬럼을 봅니다.\n`, call: ['db_get_table', { table: name }] };
+    }
+    if (wantsNames && !named) return { text: '표준 용어 사전으로 이름을 만듭니다.\n', call: ['dict_make_names', { terms }] };
+    const body = (r) => r.split('\n').filter((l) => !l.startsWith('(기준')).join('\n');
+    const parts = [];
+    if (table) parts.push(`### ${table.result.split('\n')[0]}\n\n\`\`\`\n${body(table.result).split('\n').slice(1).join('\n')}\n\`\`\``);
+    if (named) parts.push(`### 표준 용어로 만든 이름\n\n\`\`\`\n${body(named.result)}\n\`\`\``);
+    if (table && named) {
+      const tableName = table.result.split(' ')[0];
+      for (const line of body(named.result).split('\n')) {
+        const m = /컬럼 (\w+) \|.*도메인 \S+ (\S+)/.exec(line);
+        if (!m) continue;
+        parts.push(table.result.includes(`\n${m[1]} `) ? `${tableName}에는 ${m[1]}이(가) 이미 있습니다.` : `${tableName}에 ${m[1]} ${m[2]} 컬럼을 추가하면 됩니다.`);
+      }
+    }
+    return { text: `${parts.join('\n\n')}\n\n(모의 서버 각본 답변입니다.)` };
+  }
 
   // 레거시 서비스 IO 질문: 스킬을 읽고 MCP 툴로 찾는다.
   if (/서비스|전문|\bIO\b/i.test(lastUserText(messages)) && toolNames.has('io_search_service')) {

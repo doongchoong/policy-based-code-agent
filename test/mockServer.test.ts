@@ -1,6 +1,7 @@
 // 모의 서버(scripts/mock-llm.mjs)를 자식 프로세스로 띄워 확장의 streamChat으로 부른다.
 // - UPSTREAM 모델의 답을 실제 게이트웨이처럼 검사하는지(서버 규격 7장 5번). 가짜 UPSTREAM을 띄운다.
 // - 각본 모델이 업무 프로필로 좁힌 스킬 목록을 따르는지.
+// - MCP 툴 본보기(용어 사전·DB 스키마)가 이름을 지어내지 않고 구조만 주는지, 각본 모델이 그 툴로 답하는지.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import * as http from 'node:http';
@@ -8,6 +9,8 @@ import type { AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { LlmError, streamChat } from '../src/core/llm';
+import { McpClient } from '../src/core/mcp';
+import type { ChatMessage } from '../src/core/types';
 
 const root = path.join(__dirname, '..', '..');
 
@@ -136,5 +139,77 @@ describe('모의 서버: 각본 모델과 업무 프로필', () => {
 
   it('프로필이 그 스킬을 뺐으면(배치 개발) 읽지 않고 바로 검색한다', async () => {
     assert.deepEqual(await firstCall(['mybatis-mapper-rules', 'commit-message']), [['io_search_service', { keyword: '주문취소' }]]);
+  });
+});
+
+describe('모의 서버: 용어 사전·DB 스키마 MCP 툴', () => {
+  let mock: ChildProcess;
+  let url = '';
+  let client: McpClient;
+  before(async () => {
+    ({ proc: mock, url } = await startMock({}));
+    client = new McpClient(`${url}/mcp`, { timeoutMs: 5000 });
+  });
+  after(() => mock?.kill());
+
+  it('목록에 서비스 IO, 용어 사전, DB 스키마 툴이 있고 모두 조회 툴이다', async () => {
+    const tools = await client.listTools();
+    assert.deepEqual(
+      tools.map((t) => t.name),
+      ['io_search_service', 'io_get_service_io', 'dict_make_names', 'dict_lookup', 'db_search_tables', 'db_get_table'],
+    );
+    assert.ok(tools.every((t) => t.annotations?.readOnlyHint === true));
+  });
+
+  it('용어를 표준 단어로 나눠 이름을 만들고, 등록된 용어·표준어로 바꾼 것을 알리며, 사전에 없는 말이 있으면 이름을 만들지 않는다', async () => {
+    const r = await client.callTool('dict_make_names', { terms: ['금일결제금액', '당일 결재금액', '사업자등록번호', '금일환불금액', '주문'] });
+    const [today, fixed, brno, unknown, noDomain] = r.text.split('\n');
+    assert.equal(r.isError, false);
+    assert.equal(today, '금일결제금액 → tdy_stlt_amt | 자바 tdyStltAmt | 컬럼 TDY_STLT_AMT | 금일(tdy)+결제(stlt)+금액(amt) | 도메인 금액 NUMBER(18)');
+    assert.match(fixed, /^당일결재금액 → tdy_stlt_amt .*표준어로 바꿈: 당일→금일, 결재→결제$/);
+    assert.match(brno, /^사업자등록번호 → brno \| .*등록된 표준 용어/, '등록된 용어는 낱말을 이은 것(bzpr_reg_no)이 아니라 그 이름');
+    assert.match(unknown, /^금일환불금액 → 이름을 만들지 못함 \| 사전에 없는 말: 환불\. 이름을 지어내지 말고/);
+    assert.doesNotMatch(unknown, /tdy_/);
+    assert.match(noDomain, /도메인 없음/);
+    assert.equal((await client.callTool('dict_make_names', { terms: [] })).isError, true);
+  });
+
+  it('이미 있는 이름이나 약어로 뜻을 찾는다', async () => {
+    assert.match((await client.callTool('dict_lookup', { keyword: 'tdy_stlt_amt' })).text, /^tdy_stlt_amt = 금일결제금액/);
+    assert.match((await client.callTool('dict_lookup', { keyword: 'stltMthdCd' })).text, /^stltMthdCd = 결제수단코드/);
+    assert.match((await client.callTool('dict_lookup', { keyword: '결재' })).text, /결재: 표준어가 아님 → 결제\(stlt\)/);
+    assert.equal((await client.callTool('dict_lookup', { keyword: '환불' })).isError, true);
+  });
+
+  it('DB 스키마는 검색 → 상세 두 단계이고, 구조만 준다', async () => {
+    const found = await client.callTool('db_search_tables', { keyword: '결제금액' });
+    assert.match(found.text, /^1건:\nTB_STLT 결제 \(컬럼 5개\) 맞은 컬럼: STLT_AMT 결제금액/);
+    const table = await client.callTool('db_get_table', { table: 'tb_ord' });
+    assert.match(table.text, /^TB_ORD 주문\n\[컬럼\]\nORD_NO VARCHAR2\(20\) NOT NULL PK 주문번호\n/);
+    assert.match(table.text, /\[인덱스\]\nPK_TB_ORD \(ORD_NO\)/);
+    assert.match(table.text, /구조만, 데이터는 주지 않음/);
+    assert.equal((await client.callTool('db_get_table', { table: 'TB_NONE' })).isError, true);
+  });
+
+  it('각본 모델: "○○ 테이블"과 한글 용어가 있으면 테이블 검색 → 상세 → 이름 만들기 순서로 부르고 정리한다', async () => {
+    const tools = ['db_search_tables', 'db_get_table', 'dict_make_names'].map((name) => ({
+      type: 'function' as const,
+      function: { name, description: 'd', parameters: { type: 'object' } },
+    }));
+    const messages: ChatMessage[] = [{ role: 'user', content: '금일결제금액 컬럼을 주문 테이블에 추가하려면?' }];
+    const calls: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = await streamChat({ baseUrl: url, model: 'm', idleTimeoutMs: 5000 }, messages, tools, {});
+      if (!r.toolCalls.length) {
+        assert.deepEqual(calls, ['db_search_tables {"keyword":"주문"}', 'db_get_table {"table":"TB_ORD"}', 'dict_make_names {"terms":["금일결제금액"]}']);
+        assert.match(r.content, /TB_ORD에 TDY_STLT_AMT NUMBER\(18\) 컬럼을 추가하면 됩니다/);
+        return;
+      }
+      const call = r.toolCalls[0];
+      calls.push(`${call.function.name} ${call.function.arguments}`);
+      const result = await client.callTool(call.function.name, JSON.parse(call.function.arguments));
+      messages.push({ role: 'assistant', content: r.content, tool_calls: [call] }, { role: 'tool', tool_call_id: call.id, content: result.text });
+    }
+    assert.fail(`끝나지 않음: ${calls.join(' → ')}`);
   });
 });

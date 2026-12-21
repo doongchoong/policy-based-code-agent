@@ -31,6 +31,7 @@ VS Code로 이 폴더를 열고 F5 실행 구성 목록에서 **확장 실행 (�
 - `둘러봐줘` → glob → read_file 순서로 파일을 읽고 요약합니다.
 - `고쳐줘` → plan_edits → edit_file로 시연용 줄을 하나 넣습니다(저장 전 상태).
 - `주문취소 서비스의 입력 필드를 알려줘` → load_skill로 예시 스킬을 읽고, MCP 툴로 서비스를 검색한 뒤 상세를 봅니다.
+- `금일결제금액 컬럼을 주문 테이블에 추가하려면?` → MCP 툴로 주문 테이블의 컬럼을 보고, 표준 용어 사전으로 이름(`TDY_STLT_AMT`)과 타입을 만듭니다.
 - 체크아웃 흐름을 보려면 먼저 파일을 읽기 전용으로 만드세요: `chmod a-w sample-workspace/src/*.java`
   (되돌리기: `chmod u+w sample-workspace/src/*.java`)
 
