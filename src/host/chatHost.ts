@@ -66,7 +66,9 @@ export class ChatHost implements Disposable {
     this.editMode = new EditModeView(port, config, hasSession);
     const mode = () => this.editMode.current();
     // 업무 프로필: 첫 질문 전에도 고를 수 있게, 받은 적 없으면 패널을 열 때 목록만 미리 받는다.
-    this.profiles = new ProfileView(port, log, ide.storageDir, hasSession, async () =>
+    // 질문한 대화에서 다른 프로필을 고르면 그 프로필로 새 대화를 연다.
+    const chat = { convo: () => state.convo, busy: () => state.turn.busy, newChat: () => void this.newChat() };
+    this.profiles = new ProfileView(port, log, ide.storageDir, chat, async () =>
       config.profiles(await tokens.get(), { log: (line) => log.info(line) }),
     );
     this.settings = new PanelSettings(port, ide, config, hasSession);
@@ -224,6 +226,7 @@ export class ChatHost implements Disposable {
     this.conversations.postSession();
     this.conversations.postTranscript(true);
     this.usage.post(convo);
+    this.profiles.post();
     this.runLog.switched();
     this.chip.schedule();
   }

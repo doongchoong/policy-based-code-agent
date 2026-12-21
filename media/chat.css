@@ -1931,7 +1931,7 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   container-type: inline-size;
 }
 
-/* 아주 좁은 패널: 작업 모드·업무 프로필은 아이콘만(이름은 마우스를 올리면 보인다). 보내기 버튼이 밀려나지 않게 */
+/* 아주 좁은 패널: 작업 모드는 아이콘만(이름은 마우스를 올리면 보인다). 보내기 버튼이 밀려나지 않게 */
 @container (max-width: 200px) {
   .ca-input-bar .ca-mode .ca-mode-label {
     display: none;
@@ -1942,7 +1942,7 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   flex: 1;
 }
 
-/* 작업 모드 칩(입력창 아래)과 고르는 목록. 머리줄의 더 보기 메뉴도 같은 모양을 쓴다 */
+/* 작업 모드 칩(입력창 아래)과 고르는 목록. 업무 프로필 칩(탭 줄)과 더 보기 메뉴도 같은 모양을 쓴다 */
 .ca-mode {
   flex: none;
   display: inline-flex;
@@ -1969,6 +1969,12 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   outline: 1px solid var(--ca-focus);
 }
 
+.ca-mode:disabled {
+  opacity: 0.55;
+  cursor: default;
+  background: transparent;
+}
+
 .ca-mode .ca-icon {
   width: 13px;
   height: 13px;
@@ -1979,10 +1985,11 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   color: var(--ca-warn);
 }
 
-/* 업무 프로필: 이름이 길거나 패널이 좁으면 이름을 줄인다(보내기 버튼이 밀려나지 않게). 고르지 않았으면 눈에 띄게 */
+/* 업무 프로필(탭 줄 오른쪽): 이름이 길거나 패널이 좁으면 이름을 줄인다(탭이 밀려나지 않게). 고르지 않았으면 눈에 띄게 */
 .ca-profile {
   flex: 0 1 auto;
   min-width: 24px; /* 아이콘은 늘 보이게 */
+  margin-left: auto;
   overflow: hidden;
 }
 
@@ -2010,8 +2017,8 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
 }
 
-/* 더 보기 메뉴: 머리줄 오른쪽 아래로 내려온다(top은 열 때 머리줄 높이로) */
-.ca-more-menu {
+/* 위에서 내려오는 목록(더 보기, 업무 프로필): 오른쪽에 붙여 내려온다(top은 열 때 머리줄·탭 줄 높이로) */
+.ca-drop-menu {
   left: auto;
   right: 6px;
   bottom: auto;
@@ -2476,12 +2483,27 @@ body.vscode-high-contrast:not(.vscode-high-contrast-light) {
   }
 }
 
-/* ───── 채팅 / 실행 기록 탭 ───── */
+/* ───── 탭 줄: 채팅 / 실행 기록 탭, 오른쪽에 업무 프로필 ───── */
+.ca-tabs-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 8px;
+  border-bottom: 1px solid var(--ca-border);
+  container-type: inline-size;
+}
+
 .ca-tabs {
+  flex: none;
   display: flex;
   gap: 2px;
-  padding: 0 8px;
-  border-bottom: 1px solid var(--ca-border);
+}
+
+/* 아주 좁은 패널: 업무 프로필은 아이콘만(이름은 마우스를 올리면 보인다) */
+@container (max-width: 200px) {
+  .ca-tabs-row .ca-profile .ca-mode-label {
+    display: none;
+  }
 }
 
 .ca-tab {

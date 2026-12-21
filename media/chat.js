@@ -51,7 +51,7 @@
   moreBtn.setAttribute('aria-expanded', 'false');
   headerActions.append(diagnoseBtn, newChatBtn, moreBtn);
   header.append(titleBtn, conn, headerActions);
-  const moreMenu = el('div', 'ca-mode-menu ca-more-menu');
+  const moreMenu = el('div', 'ca-mode-menu ca-drop-menu');
   moreMenu.hidden = true;
   moreMenu.setAttribute('role', 'menu');
   moreMenu.setAttribute('aria-label', '더 보기');
@@ -76,6 +76,22 @@
     b.dataset.view = id;
   }
   tabs.append(chatTab, runTab);
+  // 업무 프로필(탭 줄 오른쪽). 원격 설정이 프로필을 줄 때만 나타난다. 화면의 대화가 쓰는 프로필을 보여 주고,
+  // 질문한 대화에서 다른 프로필을 고르면 그 프로필로 새 대화가 열린다. 답변 중에는 막아 둔다.
+  const profileBtn = /** @type {HTMLButtonElement} */ (el('button', 'ca-mode ca-profile'));
+  profileBtn.type = 'button';
+  profileBtn.hidden = true;
+  profileBtn.setAttribute('aria-haspopup', 'menu');
+  profileBtn.setAttribute('aria-expanded', 'false');
+  const profileMenu = el('div', 'ca-mode-menu ca-drop-menu ca-profile-menu');
+  profileMenu.hidden = true;
+  profileMenu.setAttribute('role', 'menu');
+  profileMenu.setAttribute('aria-label', '업무 프로필');
+  // 탭 줄: 탭(채팅 / 실행 기록)과 업무 프로필. 둘 다 없으면 숨긴다.
+  const tabsRow = el('div', 'ca-tabs-row');
+  tabsRow.hidden = true;
+  tabsRow.append(tabs, profileBtn);
+  const syncTabsRow = () => (tabsRow.hidden = tabs.hidden && profileBtn.hidden);
 
   // 실행 기록: 모델에 보낸 요청과 받은 응답, 툴 실행을 순서대로. 요청의 전체 프롬프트는 펼칠 때 호스트에서 받는다.
   const runView = el('section', 'ca-runlog');
@@ -167,17 +183,7 @@
   modeMenu.hidden = true;
   modeMenu.setAttribute('role', 'menu');
   modeMenu.setAttribute('aria-label', '작업 모드');
-  // 업무 프로필. 원격 설정이 프로필을 줄 때만 나타난다. 누르면 고르는 목록이 뜬다(새 대화부터 적용).
-  const profileBtn = /** @type {HTMLButtonElement} */ (el('button', 'ca-mode ca-profile'));
-  profileBtn.type = 'button';
-  profileBtn.hidden = true;
-  profileBtn.setAttribute('aria-haspopup', 'menu');
-  profileBtn.setAttribute('aria-expanded', 'false');
-  const profileMenu = el('div', 'ca-mode-menu ca-profile-menu');
-  profileMenu.hidden = true;
-  profileMenu.setAttribute('role', 'menu');
-  profileMenu.setAttribute('aria-label', '업무 프로필');
-  inputBar.append(attachBtn, modeBtn, profileBtn, barGap, ctxUsage, stopBtn, sendBtn);
+  inputBar.append(attachBtn, modeBtn, barGap, ctxUsage, stopBtn, sendBtn);
   // @ 고르기 목록(입력창 위에 뜬다)
   const picker = el('div', 'ca-picker');
   picker.hidden = true;
@@ -195,7 +201,7 @@
   const ctxToggle = button('ca-ctx-toggle', undefined, 'x', '이번 질문에서 빼기');
   ctxChip.append(icon('file'), ctxName, ctxLoc, ctxSel, ctxToggle);
   ctxRow.append(ctxChip, attachRow);
-  inputWrap.append(picker, modeMenu, profileMenu, ctxRow, input, inputBar);
+  inputWrap.append(picker, modeMenu, ctxRow, input, inputBar);
   composer.append(inputWrap);
 
   // 할 일 목록(모델이 todo_write로 적은 것). 입력창 바로 위에 고정해 진행 상황을 보인다.
@@ -208,7 +214,7 @@
   const todoList = el('ul', 'ca-todo-list');
   todoBox.append(todoToggle, todoList);
 
-  app.replaceChildren(header, tabs, sessionsPanel, moreMenu, body, runView, changes, todoBox, composer);
+  app.replaceChildren(header, tabsRow, sessionsPanel, moreMenu, profileMenu, body, runView, changes, todoBox, composer);
 
   // ───────────── 상태 ─────────────
   const state = {
@@ -1190,29 +1196,41 @@
   });
 
   // ───────────── 업무 프로필 ─────────────
-  /** @type {{profiles: {name: string, title: string, description?: string, default?: boolean}[], current: string, why: string}} */
-  let profiles = { profiles: [], current: '', why: 'none' };
+  /**
+   * current는 화면의 대화가 쓰는(질문 전이면 쓸) 프로필, started는 그 대화에서 질문했는지(그러면 다른 것을 고를 때 새 대화가 열림)
+   * @type {{profiles: {name: string, title: string, description?: string, default?: boolean}[], current: string, why: string, started: boolean}}
+   */
+  let profiles = { profiles: [], current: '', why: 'none', started: false };
 
   function renderProfiles() {
     profileBtn.hidden = profiles.profiles.length === 0;
+    syncTabsRow();
     if (profileBtn.hidden) return closeProfileMenu();
     const cur = profiles.profiles.find((p) => p.name === profiles.current);
     const unchosen = profiles.why === 'unchosen';
     const label = cur ? cur.title : unchosen ? '프로필 고르기' : '프로필 없음';
     profileBtn.classList.toggle('ca-profile-unchosen', unchosen);
     profileBtn.replaceChildren(icon('book'), el('span', 'ca-mode-label', label));
-    const title = cur
-      ? `업무 프로필: ${cur.title}${cur.description ? `. ${cur.description}` : ''}. 바꾸면 새 대화부터 적용됩니다.`
+    profileBtn.disabled = state.busy;
+    if (state.busy) closeProfileMenu();
+    const what = cur
+      ? `업무 프로필: ${cur.title}${cur.description ? `. ${cur.description}` : ''}.`
       : unchosen
-        ? '업무 프로필을 고르지 않았습니다. 고르면 새 대화부터 그 업무의 지침을 씁니다.'
-        : '업무 프로필 없이 공통 지침만 씁니다. 바꾸면 새 대화부터 적용됩니다.';
+        ? '업무 프로필을 고르지 않아 공통 지침만 씁니다.'
+        : '업무 프로필 없이 공통 지침만 씁니다.';
+    const how = state.busy
+      ? '답변이 끝나면 바꿀 수 있습니다.'
+      : profiles.started
+        ? '이 대화는 이 프로필로 이어 갑니다. 다른 프로필을 고르면 그 프로필로 새 대화를 엽니다.'
+        : '고르면 이 대화의 첫 질문부터 씁니다.';
+    const title = `${what} ${how}`;
     profileBtn.title = title;
     profileBtn.setAttribute('aria-label', title);
     if (!profileMenu.hidden) fillProfileMenu();
   }
 
   function fillProfileMenu() {
-    profileMenu.replaceChildren(el('div', 'ca-mode-menu-head', '업무 프로필 · 새 대화부터 적용'));
+    profileMenu.replaceChildren(el('div', 'ca-mode-menu-head', profiles.started ? '업무 프로필 · 고르면 새 대화로 시작' : '업무 프로필'));
     const items = [
       ...profiles.profiles.map((p) => ({ name: p.name, title: p.title, desc: [p.description, p.default && '기본 프로필'].filter(Boolean).join(' · ') })),
       { name: '', title: '프로필 없음', desc: '공통 지침만 씁니다.' },
@@ -1247,6 +1265,8 @@
     closePicker();
     closeModeMenu();
     closeMoreMenu();
+    closeSessions(false);
+    profileMenu.style.top = `${tabsRow.offsetTop + tabsRow.offsetHeight + 2}px`;
     fillProfileMenu();
     profileMenu.hidden = false;
     profileBtn.setAttribute('aria-expanded', 'true');
@@ -1518,6 +1538,7 @@
     state.busy = busy;
     stopBtn.hidden = !busy;
     sendBtn.hidden = busy;
+    renderProfiles();
     app.classList.toggle('ca-is-busy', busy);
     autosize();
     renderStatus();
@@ -1587,6 +1608,7 @@
 
   function openSessions() {
     closeMoreMenu();
+    closeProfileMenu();
     sessions.open = true;
     sessions.loaded = false;
     sSearch.value = '';
@@ -1987,6 +2009,7 @@
             profiles: m.profiles.filter((/** @type {any} */ p) => p && typeof p.name === 'string' && typeof p.title === 'string'),
             current: typeof m.current === 'string' ? m.current : '',
             why: typeof m.why === 'string' ? m.why : 'none',
+            started: m.started === true,
           };
           renderProfiles();
         }
@@ -2024,6 +2047,7 @@
         sessions.current = String(m.id ?? '');
         sessions.title = String(m.title ?? '');
         tabs.hidden = false;
+        syncTabsRow();
         renderTitle();
         break;
       case 'runLog':

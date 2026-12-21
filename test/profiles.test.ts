@@ -11,7 +11,7 @@ import { SessionStore, type SessionRecord } from '../src/core/sessions';
 import { buildSubagentPrompt } from '../src/core/subagent';
 import type { PanelPort } from '../src/host/chat/panelPort';
 import { ProfileView } from '../src/host/chat/profileView';
-import { restoredConversation } from '../src/host/chat/state';
+import { newConversation, restoredConversation, type Conversation } from '../src/host/chat/state';
 
 const backend = { name: 'backend', title: '서버 개발', instructions: '서비스에 업무 규칙을 둔다.', skills: ['java-review'], tasks: ['test'], default: true as const };
 const batch = { name: 'batch', title: '배치 개발', description: '대량 처리', instructions: '다시 돌려도 결과가 같게 짠다.' };
@@ -121,9 +121,21 @@ describe('업무 프로필: 호스트(ProfileView)', () => {
     const notices: string[] = [];
     const port = { post: (m: Record<string, unknown>) => posted.push(m), notice: (t: string) => notices.push(t) } as unknown as PanelPort;
     const log = { info() {}, warn() {}, error() {}, show() {} };
-    let session = false;
     let fetches = 0;
-    const view = new ProfileView(port, log as never, dir, () => session, async () => {
+    // 화면의 대화. 새 대화를 열면 호스트처럼 대화를 바꾸고 칩을 다시 보낸다.
+    let convo: Conversation = newConversation();
+    let busy = false;
+    let newChats = 0;
+    const chat = {
+      convo: () => convo,
+      busy: () => busy,
+      newChat: () => {
+        newChats++;
+        convo = newConversation();
+        view.post();
+      },
+    };
+    const view = new ProfileView(port, log as never, dir, chat, async () => {
       fetches++;
       return fetched;
     });
@@ -135,13 +147,26 @@ describe('업무 프로필: 호스트(ProfileView)', () => {
       posted,
       notices,
       last: () => posted.filter((m) => m.type === 'profiles').at(-1),
-      startSession: () => (session = true),
+      convo: () => convo,
+      /** 질문한다(세션을 만들며 이 대화의 프로필을 적어 둔다) */
+      ask: (profile: string) => {
+        convo.turns++;
+        convo.profile = profile;
+        view.post();
+      },
+      /** 저장해 둔 대화를 다시 연다(profile이 없으면 프로필을 적지 않은 예전 기록) */
+      reopen: (profile?: string) => {
+        convo = { ...newConversation(), turns: 2, ...(profile !== undefined ? { profile } : {}) };
+        view.post();
+      },
+      setBusy: (b: boolean) => (busy = b),
+      newChats: () => newChats,
       fetches: () => fetches,
     };
   }
   const list = readProfiles([batch, { name: 'web', title: '화면 개발', instructions: '화면 규칙' }]);
 
-  it('고른 것을 워크스페이스마다 파일로 기억하고, 대화 중에 바꾸면 새 대화부터라고 알린다. 목록 밖 이름은 무시', async () => {
+  it('고른 것을 워크스페이스마다 파일로 기억한다. 빈 대화면 그 대화에 쓰고, 질문한 대화면 그 프로필로 새 대화를 연다. 목록 밖 이름은 무시', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-'));
     try {
       const a = setup(dir);
@@ -149,15 +174,31 @@ describe('업무 프로필: 호스트(ProfileView)', () => {
       assert.match(a.notices.join(), /업무 프로필을 고르지 않아/);
       a.view.pick(list);
       assert.equal(a.notices.length, 1, '고르라는 알림은 한 번만');
-      assert.deepEqual(a.last(), { type: 'profiles', profiles: list.map(({ name, title, description }) => ({ name, title, ...(description ? { description } : {}) })), current: '', why: 'unchosen' });
+      assert.deepEqual(a.last(), { type: 'profiles', profiles: list.map(({ name, title, description }) => ({ name, title, ...(description ? { description } : {}) })), current: '', why: 'unchosen', started: false });
       assert.ok(!JSON.stringify(a.last()).includes('다시 돌려도'), '지침은 패널에 보내지 않는다');
 
       await a.router.dispatch({ type: 'setProfile', name: 'nope' });
       assert.equal(a.last()?.current, '');
-      a.startSession();
+      // 질문 전의 빈 대화: 그 대화에 쓴다(새 대화를 열지 않음).
+      const empty = a.convo();
+      await a.router.dispatch({ type: 'setProfile', name: 'batch' });
+      assert.deepEqual([a.last()?.current, a.last()?.why, a.newChats()], ['batch', 'chosen', 0]);
+      assert.equal(a.convo(), empty);
+      // 질문한 대화: 칩은 그 대화의 프로필. 같은 것을 고르면 그대로, 답변 중에는 바꾸지 않는다.
+      a.ask('batch');
+      assert.deepEqual([a.last()?.current, a.last()?.why, a.last()?.started], ['batch', 'kept', true]);
+      await a.router.dispatch({ type: 'setProfile', name: 'batch' });
+      assert.equal(a.newChats(), 0, '같은 프로필이면 새 대화를 열지 않는다');
+      a.setBusy(true);
       await a.router.dispatch({ type: 'setProfile', name: 'web' });
-      assert.deepEqual([a.last()?.current, a.last()?.why], ['web', 'chosen']);
-      assert.match(a.notices.at(-1) ?? '', /바꿨습니다\(화면 개발\)\. 새 대화부터 적용됩니다/);
+      assert.deepEqual([a.newChats(), a.last()?.current], [0, 'batch'], '답변 중에는 바꾸지 않고 칩을 되돌린다');
+      a.setBusy(false);
+      // 다른 프로필을 고르면 그 프로필로 새 대화를 연다.
+      await a.router.dispatch({ type: 'setProfile', name: 'web' });
+      assert.equal(a.newChats(), 1);
+      assert.notEqual(a.convo(), empty);
+      assert.deepEqual([a.last()?.current, a.last()?.why, a.last()?.started], ['web', 'chosen', false]);
+      assert.equal(a.notices.length, 1, '바꿨다는 알림은 따로 없다(새 대화가 열린다)');
 
       // 다시 열어도(새 호스트) 기억한다. 목록을 받은 적이 있으니 미리 받지 않는다.
       const b = setup(dir);
@@ -190,21 +231,28 @@ describe('업무 프로필: 호스트(ProfileView)', () => {
     assert.equal(got.fetches(), 1, '받은 뒤에는 대화를 시작할 때 받은 것으로 바꾼다');
   });
 
-  it('다시 연 대화는 그 대화의 프로필로 이어 가고, 지금 고른 것과 다르거나 그 프로필이 빠졌으면 알린다', async () => {
+  it('다시 연 대화는 그 대화의 프로필로 이어 가고 칩도 그 프로필을 보인다. 그 프로필이 빠졌으면 지금 고른 것으로 이어 가고 알린다', async () => {
     const a = setup(undefined);
     a.view.pick(list);
     await a.router.dispatch({ type: 'setProfile', name: 'web' });
     const before = a.notices.length;
+    a.reopen('batch');
+    assert.deepEqual([a.last()?.current, a.last()?.why, a.last()?.started], ['batch', 'kept', true], '칩은 다시 연 대화의 프로필');
     assert.equal(a.view.pick(list, 'batch')?.name, 'batch');
-    assert.match(a.notices.at(-1) ?? '', /이 대화는 시작할 때의 업무 프로필\(배치 개발\)을 그대로 씁니다\. 입력창 아래에서 고른 프로필은 새 대화부터/);
-    assert.equal(a.view.pick(list, 'web')?.name, 'web');
-    assert.equal(a.notices.length, before + 1, '지금 고른 것과 같으면 알리지 않는다');
+    assert.equal(a.notices.length, before, '칩에 보이니 따로 알리지 않는다');
+    a.reopen('');
+    assert.deepEqual([a.last()?.current, a.last()?.why], ['', 'kept']);
     assert.equal(a.view.pick(list, ''), undefined, '프로필 없이 시작한 대화는 프로필 없이');
-    assert.match(a.notices.at(-1) ?? '', /시작할 때의 업무 프로필\(프로필 없음\)을 그대로/);
+    a.reopen('gone');
+    assert.deepEqual([a.last()?.current, a.last()?.why], ['web', 'chosen'], '빠진 프로필이면 칩은 지금 고른 것');
     assert.equal(a.view.pick(list, 'gone')?.name, 'web');
     assert.match(a.notices.at(-1) ?? '', /이 대화를 시작할 때 쓴 업무 프로필\(gone\)을 서버가 더 주지 않아, 지금 고른 프로필\(화면 개발\)로 이어 갑니다/);
-    assert.equal(a.view.pick(list)?.name, 'web', '새 대화는 고른 것');
-    assert.deepEqual([a.last()?.current, a.last()?.why], ['web', 'chosen'], '칩은 늘 새 대화에 쓸 프로필');
+    a.reopen();
+    assert.deepEqual([a.last()?.current, a.last()?.why], ['web', 'chosen'], '프로필을 적지 않은 예전 대화는 지금 고른 것');
+    // 다시 연 대화에서 다른 프로필을 고르면 새 대화
+    a.reopen('batch');
+    await a.router.dispatch({ type: 'setProfile', name: 'web' });
+    assert.deepEqual([a.newChats(), a.last()?.current, a.last()?.started], [1, 'web', false]);
   });
 
   it('원격 설정 주소나 토큰이 바뀌면 예전 목록을 버리고 다시 받는다. 바뀌기 전에 보낸 요청의 답은 버린다', async () => {
@@ -212,7 +260,9 @@ describe('업무 프로필: 호스트(ProfileView)', () => {
     const posted: Array<Record<string, unknown>> = [];
     const port = { post: (m: Record<string, unknown>) => posted.push(m), notice() {} } as unknown as PanelPort;
     const log = { info() {}, warn() {}, error() {}, show() {} };
-    const view = new ProfileView(port, log as never, undefined, () => false, () => new Promise((r) => answers.push(r)));
+    const convo = newConversation();
+    const chat = { convo: () => convo, busy: () => false, newChat() {} };
+    const view = new ProfileView(port, log as never, undefined, chat, () => new Promise((r) => answers.push(r)));
     const shown = () => (posted.filter((m) => m.type === 'profiles').at(-1)?.profiles as Profile[]).map((p) => p.name);
     const tick = () => new Promise((r) => setImmediate(r));
 

@@ -792,7 +792,7 @@ export async function run(): Promise<void> {
     assert.equal(mcpSeen.length, 0, 'MCP 서버를 부르지 않음');
   });
 
-  await test('업무 프로필: 고른 프로필의 지침이 시스템 프롬프트에 들어가고, 스킬·실행 작업은 그 프로필 것만 보이며, 바꾸면 새 대화부터 적용한다(다시 연 대화는 그 대화의 프로필)', async () => {
+  await test('업무 프로필: 고른 프로필의 지침이 시스템 프롬프트에 들어가고, 스킬·실행 작업은 그 프로필 것만 보이며, 질문한 대화에서 바꾸면 새 대화를 연다(다시 연 대화는 그 대화의 프로필)', async () => {
     const settings = vscode.workspace.getConfiguration('codeAgent');
     await settings.update('skillsUrl', `${url}/skills/`, vscode.ConfigurationTarget.Global);
     api.changes.clear();
@@ -822,20 +822,18 @@ export async function run(): Promise<void> {
       assert.match(web.messages[0].content, /- svc-io:/);
       assert.ok(web.tools.some((t: Json) => t.function.name === 'load_skill'));
       assert.deepEqual(runTasks(web), ['hello'], '프로필이 정한 실행 작업만');
-      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.why], ['web', 'default']);
+      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.why, lastProfiles()?.started], ['web', 'kept', true]);
       assert.ok(!JSON.stringify(lastProfiles()).includes('화면 규칙'), '지침은 패널에 보내지 않는다');
 
-      // 대화 중에 바꾸면 알리고, 이 대화는 그대로 이어 간다.
+      // 질문한 대화에서 다른 프로필을 고르면 그 프로필로 새 대화가 열린다(하던 대화는 그대로 남는다).
       posted.length = 0;
       await hostCall({ type: 'setProfile', name: 'batch' });
-      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.why], ['batch', 'chosen']);
-      assert.ok(posted.some((m) => m.type === 'notice' && /배치 개발\)\. 새 대화부터 적용됩니다/.test(m.text)));
-      queue.push({ text: '같은 대화' });
-      await send('계속');
-      assert.match(requests.at(-1).messages[0].content, /화면 규칙/, '이 대화의 지침은 그대로');
+      assert.notEqual((api.provider as Json).convo.id, webId, '새 대화');
+      assert.ok(posted.some((m) => m.type === 'cleared'));
+      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.why, lastProfiles()?.started], ['batch', 'chosen', false]);
+      assert.ok(!posted.some((m) => m.type === 'notice'), '따로 알리지 않는다');
 
-      // 새 대화부터 배치 프로필: 스킬 없음, 실행 작업은 bye만
-      await api.provider.newChat();
+      // 새 대화는 배치 프로필: 스킬 없음, 실행 작업은 bye만
       queue.push({ text: '네' });
       await send('새 대화');
       const batch = requests.at(-1);
@@ -844,17 +842,24 @@ export async function run(): Promise<void> {
       assert.ok(!batch.tools.some((t: Json) => t.function.name === 'load_skill'), '스킬이 없으면 load_skill도 없음');
       assert.deepEqual(runTasks(batch), ['bye']);
 
-      // 다시 연 대화는 그 대화가 시작할 때의 프로필(화면 개발)로 이어 가고, 지금 고른 것(배치)과 다르다고 알린다.
-      posted.length = 0;
+      // 다시 연 대화는 그 대화가 시작할 때의 프로필(화면 개발)로 이어 가고, 칩도 그 프로필을 보인다.
       await hostCall({ type: 'openSession', id: webId });
+      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.why], ['web', 'kept'], '칩은 다시 연 대화의 프로필');
       queue.push({ text: '이어서' });
       await send('다시 열어 계속');
       const reopened = requests.at(-1);
       assert.match(reopened.messages[0].content, /## 업무 프로필: 화면 개발/);
       assert.doesNotMatch(reopened.messages[0].content, /배치 규칙/);
       assert.deepEqual(runTasks(reopened), ['hello']);
-      assert.ok(posted.some((m) => m.type === 'notice' && /시작할 때의 업무 프로필\(화면 개발\)을 그대로 씁니다/.test(m.text)));
-      assert.equal(lastProfiles()?.current, 'batch', '칩은 새 대화에 쓸 프로필 그대로');
+      assert.equal((api.provider as Json).convo.id, webId);
+
+      // 질문 전의 빈 대화에서 고르면 그 대화에 쓴다(새 대화를 또 열지 않음).
+      await api.provider.newChat();
+      const emptyId: string = (api.provider as Json).convo.id;
+      await hostCall({ type: 'setProfile', name: 'web' });
+      await hostCall({ type: 'setProfile', name: 'batch' });
+      assert.equal((api.provider as Json).convo.id, emptyId);
+      assert.deepEqual([lastProfiles()?.current, lastProfiles()?.started], ['batch', false]);
 
       // 원격 설정 주소가 바뀌면 예전 목록을 버리고 새 서버의 목록을 다시 받는다(첫 질문 전에도).
       const waitProfiles = async (names: string[]) => {

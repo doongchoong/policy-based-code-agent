@@ -150,8 +150,9 @@ export class SessionFactory {
       usage: convo.usage,
       hooks,
     };
-    // 대화가 끝까지 같은 프로필을 쓰도록 적어 둔다(저장해 두고 다시 열 때 읽는다).
+    // 대화가 끝까지 같은 프로필을 쓰도록 적어 둔다(저장해 두고 다시 열 때 읽는다). 칩도 이 대화의 것으로.
     convo.profile = profile?.name ?? '';
+    this.d.profiles.post();
     this.d.port.post(statusMessage(session));
     // 컨텍스트 크기는 기다리지 않고 찾는다(못 찾으면 패널은 토큰 수만 보여 줌). 크기를 아는 대화는 첫 요청 전에 기다린다.
     session.usage.start(

@@ -4,7 +4,7 @@ import type { MessageRouter } from '../../core/messageRouter';
 import { isProfileInfoList, keptProfile, pickProfile, profileInfo, type Profile, type ProfileInfo } from '../../core/profiles';
 import type { Log } from '../ide';
 import type { PanelPort } from './panelPort';
-import type { ChatFeature } from './state';
+import type { ChatFeature, Conversation } from './state';
 
 /** 워크스페이스마다 기억하는 것(대화 저장 폴더의 profile.json) */
 interface Stored {
@@ -18,8 +18,20 @@ const FILE = 'profile.json';
 /** 로그에 남길 까닭 */
 const WHY: Record<string, string> = { chosen: '고름', default: '기본 프로필', only: '하나뿐', none: '프로필 없음 고름', unchosen: '고르지 않음' };
 
+/** 프로필 칩이 보는 화면의 대화 */
+export interface ProfileChat {
+  /** 화면에 떠 있는 대화 */
+  convo(): Conversation;
+  /** 답변 중인지(답변 중에는 바꾸지 않는다) */
+  busy(): boolean;
+  /** 새 대화를 연다 */
+  newChat(): void;
+}
+
 /**
- * 업무 프로필 칩과 고르기. 고른 것은 워크스페이스마다 기억하고, 새 대화부터 적용한다(다시 연 대화는 그 대화가 시작할 때 쓴 것).
+ * 업무 프로필 칩과 고르기. 대화는 시작할 때의 프로필을 끝까지(다시 열어도) 쓰고, 칩은 화면에 떠 있는 대화의 프로필을 보여 준다.
+ * 질문한 대화에서 다른 프로필을 고르면 그 프로필로 새 대화를 연다(질문 전의 빈 대화면 그 대화에 쓴다).
+ * 고른 것은 워크스페이스마다 기억하고 새 대화에 쓴다.
  * 목록은 대화를 시작할 때 받은 원격 설정에서 얻고, 받은 적이 없으면 패널을 열 때 미리 받아 둔다(첫 질문 전에 고를 수 있게).
  * 원격 설정 주소나 토큰이 바뀌면 예전 목록을 버리고 다시 받는다.
  * 어떤 프로필을 쓸지는 core/profiles의 pickProfile·keptProfile이 정한다. 프로필은 권한을 바꾸지 않는다.
@@ -37,7 +49,7 @@ export class ProfileView implements ChatFeature {
     private readonly port: PanelPort,
     private readonly log: Log,
     private readonly storageDir: string | undefined,
-    private readonly hasSession: () => boolean,
+    private readonly chat: ProfileChat,
     /** 원격 설정에서 프로필 목록만 받는다. 못 받으면 undefined */
     private readonly fetchList: () => Promise<Profile[] | undefined>,
   ) {}
@@ -91,30 +103,40 @@ export class ProfileView implements ChatFeature {
     if (profiles.length || kept) this.log.info(`업무 프로필: ${profile?.name ?? '없음'}(${keep ? '이 대화가 쓰던 것' : WHY[next.why]})`);
     if (kept && !keep) {
       this.port.notice(`이 대화를 시작할 때 쓴 업무 프로필(${kept})을 서버가 더 주지 않아, ${profile ? `지금 고른 프로필(${profile.title})로` : '공통 지침만으로'} 이어 갑니다.`);
-    } else if (keep && (keep.profile?.name ?? '') !== (next.profile?.name ?? '')) {
-      this.port.notice(`이 대화는 시작할 때의 업무 프로필(${keep.profile?.title ?? '프로필 없음'})을 그대로 씁니다. 입력창 아래에서 고른 프로필은 새 대화부터 적용됩니다.`);
     } else if (!keep && next.why === 'unchosen' && !this.toldUnchosen) {
       this.toldUnchosen = true;
-      this.port.notice('업무 프로필을 고르지 않아 공통 지침만으로 시작합니다. 입력창 아래의 프로필에서 고르면 새 대화부터 적용됩니다.');
+      this.port.notice('업무 프로필을 고르지 않아 공통 지침만으로 시작합니다. 위쪽의 "프로필 고르기"에서 고르면 그 프로필로 새 대화를 엽니다.');
     }
     return profile;
   }
 
-  /** 패널의 프로필 칩. 목록이 비면 패널은 칩을 숨긴다. current는 다음 대화에 쓸 프로필 이름('' = 없음) */
+  /**
+   * 패널의 프로필 칩. 목록이 비면 패널은 칩을 숨긴다.
+   * current는 화면의 대화가 쓰는(질문 전이면 쓸) 프로필 이름('' = 없음), started는 그 대화에서 질문했는지(고르면 새 대화를 여는지).
+   */
   post(): void {
-    const { known = [], chosen } = this.read();
-    const { profile, why } = pickProfile(known, chosen);
-    this.port.post({ type: 'profiles', profiles: known, current: profile?.name ?? '', why });
+    const { known = [] } = this.read();
+    const { profile, why } = this.current(known);
+    this.port.post({ type: 'profiles', profiles: known, current: profile?.name ?? '', why, started: this.chat.convo().turns > 0 });
   }
 
-  /** 패널에서 고르면 기억하고, 대화 중이면 새 대화부터 적용된다고 알린다. */
+  /** 화면의 대화에 쓰는 프로필: 질문한 대화는 그 대화가 시작할 때 쓴 것(목록에 남아 있으면), 아니면 고른 것 */
+  private current(known: readonly ProfileInfo[]): { profile?: ProfileInfo; why: string } {
+    const convo = this.chat.convo();
+    const keep = convo.turns > 0 ? keptProfile(known, convo.profile) : undefined;
+    return keep ? { profile: keep.profile, why: 'kept' } : pickProfile(known, this.read().chosen);
+  }
+
+  /** 패널에서 고르면 기억한다. 질문한 대화에서 다른 프로필을 골랐으면 그 프로필로 새 대화를 연다. */
   private set(name: string): void {
     const known = this.read().known ?? [];
-    const target = known.find((p) => p.name === name);
-    if (name !== '' && !target) return;
+    if (name !== '' && !known.some((p) => p.name === name)) return;
+    // 답변 중에는 바꾸지 않는다(패널은 칩을 막아 둔다). 늦게 온 것이면 칩을 되돌린다.
+    if (this.chat.busy()) return this.post();
+    const same = (this.current(known).profile?.name ?? '') === name;
     this.write({ ...this.read(), chosen: name });
-    this.post();
-    if (this.hasSession()) this.port.notice(`업무 프로필을 바꿨습니다(${target?.title ?? '프로필 없음'}). 새 대화부터 적용됩니다.`);
+    if (this.chat.convo().turns > 0 && !same) this.chat.newChat();
+    else this.post();
   }
 
   private remember(profiles: readonly Profile[]): void {

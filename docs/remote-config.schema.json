@@ -58,7 +58,7 @@
       "type": "string"
     },
     "profiles": {
-      "description": "업무 프로필. 개발자가 패널에서 고르고 새 대화부터 적용한다. 지침을 더하고 보여 줄 스킬·실행 작업을 좁히기만 한다(권한은 그대로). name은 겹치지 않게, default: true는 하나만.",
+      "description": "업무 프로필. 개발자가 패널에서 고르고, 대화는 시작할 때의 프로필을 끝까지 쓴다(바꾸면 새 대화). 지침을 더하고 보여 줄 스킬·실행 작업을 좁히기만 한다(권한은 그대로). name은 겹치지 않게, default: true는 하나만.",
       "type": "array",
       "items": {
         "type": "object",

@@ -120,7 +120,7 @@ void post(String json) {
 | `setToken` / `openSettings` | `query?`(openSettings) | 오류 카드의 버튼. `setToken`은 인증 방식의 로그인(지금은 API 토큰 넣기). `query`가 `codeAgent.xxx`면 그 설정을 엶 |
 | `setCompression` | `on: boolean` | 머리줄 더 보기(⋯) 메뉴의 "대화 압축" 스위치·권유 카드 버튼. 호스트는 설정에 저장하고 `compression`을 다시 보냄 |
 | `setEditMode` | `mode: 'suggest' \| 'review' \| 'auto'` | 입력창 아래 작업 모드 목록에서 고름. 호스트는 설정에 저장하고 `editMode`를 다시 보냄(정책이 막은 모드면 정책을 따른 모드로) |
-| `setProfile` | `name: string` | 입력창 아래 업무 프로필 목록에서 고름. `''`는 프로필 없음. 호스트는 워크스페이스마다 기억하고(대화 저장 폴더의 `profile.json`) `profiles`를 다시 보냄. 목록에 없는 이름은 무시. 새 대화부터 적용되고, 대화 중이면 그렇게 알림 |
+| `setProfile` | `name: string` | 탭 줄의 업무 프로필 목록에서 고름. `''`는 프로필 없음. 호스트는 워크스페이스마다 기억하고(대화 저장 폴더의 `profile.json`), 질문한 대화에서 다른 프로필을 골랐으면 새 대화를 열고(`cleared` 등, 대화를 바꿀 때와 같음), 아니면 `profiles`를 다시 보냄. 목록에 없는 이름은 무시, 답변 중이면 바꾸지 않고 `profiles`만 다시 보냄 |
 | `runLog` | | "실행 기록" 탭을 열었음. 호스트는 지금 대화의 `runLog`를 보내고, 탭이 열린 동안 새 기록을 `runEvent`로 바로 보냄 |
 | `runLogClose` | | "채팅" 탭으로 돌아옴. `runEvent`를 그만 보냄 |
 | `runLogRequest` | `id`, `n` | 실행 기록에서 요청 #n을 펼침. 호스트는 그 요청에 실제로 보낸 프롬프트를 `runLogRequest`로 보냄 |
@@ -161,7 +161,7 @@ void post(String json) {
 | `runLogRequest` | `id`, `n`, `messages`, `tools`, `fresh: boolean[]` 또는 `missing` | 요청 #n에 보낸 messages·tools 그대로. `fresh[i]`는 이전 요청의 같은 자리와 다른(이번에 새로 실린) 메시지인지 |
 | `compression` | `on: boolean` | 머리줄 더 보기(⋯) 메뉴의 "대화 압축" 스위치 상태. 이 메시지를 받아야 더 보기 단추가 나타남(`ready` 때와 설정이 바뀔 때 보냄) |
 | `editMode` | `mode`, `chosen`, `forced?`, `max?`, `editable?` | 작업 모드 칩. `mode`는 실제로 따르는 모드, `chosen`은 개발자가 고른 모드, `forced`·`max`는 정책의 고정·상한(그 밖의 모드는 목록에서 고를 수 없음). `editable: false`면 정책이 파일 고치기(`edit_file`·`write_file`)를 허용하지 않은 것이라 칩을 숨김. 이 메시지를 받아야 칩이 나타남(`ready`, 설정이 바뀔 때, 대화를 시작해 정책을 받았을 때 보냄) |
-| `profiles` | `profiles: {name, title, description?, default?}[]`, `current: string`, `why` | 업무 프로필 칩. `profiles`가 비면 칩을 숨김. `current`는 다음 대화에 쓸 프로필 이름(`''`는 없음), `why`는 그 까닭(`chosen` 고름, `default` 기본 프로필, `only` 하나뿐, `none` 프로필 없음, `unchosen` 둘 이상인데 고르지 않음). 지침은 보내지 않음. `ready`, 고를 때, 대화를 시작해 원격 설정을 받았을 때, 원격 설정 주소·토큰이 바뀌어 목록을 버리고(빈 목록) 다시 받았을 때 보냄 |
+| `profiles` | `profiles: {name, title, description?, default?}[]`, `current: string`, `why`, `started: boolean` | 업무 프로필 칩(탭 줄 오른쪽). `profiles`가 비면 칩을 숨김. `current`는 화면의 대화가 쓰는(질문 전이면 쓸) 프로필 이름(`''`는 없음), `why`는 그 까닭(`kept` 그 대화가 시작할 때 쓴 것, `chosen` 고름, `default` 기본 프로필, `only` 하나뿐, `none` 프로필 없음, `unchosen` 둘 이상인데 고르지 않음), `started`는 그 대화에서 질문했는지(그러면 다른 것을 고를 때 새 대화가 열림). 지침은 보내지 않음. `ready`, 고를 때, 대화를 바꿀 때, 대화를 시작해 원격 설정을 받았을 때, 원격 설정 주소·토큰이 바뀌어 목록을 버리고(빈 목록) 다시 받았을 때 보냄. 패널은 답변 중(`busy`)에 칩을 막아 둠 |
 | `agent` | `name: string`, `avatar: 'robot' \| 'glasses'` | 답변 머리의 이름과 그림. `name`이 빈 값이면 화면의 기본 이름("정책 기반 코드 에이전트"), 40자에서 자름. 모르는 `avatar`면 `robot`. 이미 그린 답변도 바꿈(`ready` 때와 설정이 바뀔 때 보냄) |
 | `contextUsage` | `tokens: number`, `window: number`, `source: 'policy' \| 'setting' \| 'model' \| 'none'` | 입력창 아래 "컨텍스트 N%"(원 그래프). `tokens`는 지금 대화의 크기(마지막 모델 요청의 입력 + 출력 토큰), `window`는 세션 한도(0이면 모름 → % 대신 토큰 수만), `source`는 한도의 출처(정책 > 로컬 설정 > 모델 크기, 툴팁에 표시). 한도에 닿으면 호스트는 다음 요청을 하지 않고 `error`(`action: 'newChat'`)를 보냄. 모델 응답마다 보냄. 저장해 둔 대화를 다시 열면 마지막 크기와 저장할 때의 한도를 보냄(질문하면 지금 한도로 다시 보냄). `cleared` 때 숨김. 80% 이상이면 경고색 |
 | `memory` | `input`, `output`, `generated` | 대화 압축: 다음 턴부터 이 턴을 기억할 내용. 답변 아래 "기억할 내용"(접힘). `generated`면 "자동 요약" |
